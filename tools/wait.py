@@ -67,6 +67,9 @@ def fn(any_of=None, all_of=None, max_s: float = 600) -> str:
     if r["interrupted"]:
         head = f"[wait] interrupted after {elapsed:.0f}s by {r['interrupted']}"
         head += f"; {n} item{'s' if n != 1 else ''} had arrived" if n else "; nothing had arrived"
+    elif r["reason"] == "bypass":
+        head = (f"[wait] ended after {elapsed:.0f}s by {r.get('bypass')}: its bypass pattern "
+                f"matched, which ends a wait on other sources too; {n} item{'s' if n != 1 else ''}")
     elif r["reason"] == "timeout":
         head = f"[wait] nothing happened in {elapsed:.0f}s"
     else:
@@ -106,7 +109,8 @@ definition = {
             "everything that can run first (long commands detach by themselves, "
             "subagent background=true, monitors) and call wait only when nothing else can "
             "proceed. With no arguments it returns on the first thing; any_of narrows to "
-            "listed sources; all_of is a barrier (every listed source finished). Typed input "
+            "listed sources; all_of is a barrier (every listed source finished). A wake that "
+            "matched a gated source's bypass pattern ends any wait, listed or not. Typed input "
             "interrupts it; call it again afterwards, nothing is lost. The result ends with "
             "what is still running."),
         "parameters": {

@@ -122,6 +122,49 @@ def test_wait_any_of_ignores_other_sources():
     assert monitor_bus.source(a) is None and monitor_bus.source(b) is None
 
 
+def _gated(label, bypass, judge=None):
+    monitor_bus.configure(gate={"enabled": True, "verdict_log": False}, judge=judge)
+    monitor_bus.arm(label, "true", interval=3600, brief="wake me for the boss", bypass=bypass)
+
+
+def test_a_bypass_wake_ends_a_wait_on_other_sources():
+    _gated("ears", r"\bboss\b")
+    job = _sid(ec.fn("sleep 5; echo J", timeout=30, background=True, new_session=True))
+    threading.Timer(0.3, lambda: monitor_bus.emit("ears", "the boss is speaking")).start()
+    t0 = time.monotonic()
+    out = wait_fn(any_of=[job], max_s=10)
+    assert time.monotonic() - t0 < 3
+    assert "ended after" in out and "by ears" in out and "the boss is speaking" in out
+    assert job in out          # the job is still running, and the result says so
+
+
+def test_a_bypass_wake_ends_a_barrier_too():
+    _gated("ears", r"\bboss\b")
+    job = _sid(ec.fn("sleep 5; echo J", timeout=30, background=True, new_session=True))
+    threading.Timer(0.3, lambda: monitor_bus.emit("ears", "boss here")).start()
+    r = monitor_bus.wait(all_of=[job], max_s=10)
+    assert r["reason"] == "bypass" and r["bypass"] == "ears" and r["items"] == ["boss here"]
+
+
+def test_a_judged_wake_does_not_end_a_wait_on_other_sources():
+    # Only the operator's own pattern cuts through: a judge's "wake" is carried along
+    # when the listed source fires, as any other item is.
+    _gated("ears", r"\bboss\b", judge=lambda prompt, timeout: '{"verdict": "wake", "why": "someone spoke", "line": "a guest"}')
+    job = _sid(ec.fn("sleep 0.8; echo J", timeout=30, background=True, new_session=True))
+    threading.Timer(0.2, lambda: monitor_bus.emit("ears", "a guest is speaking")).start()
+    r = monitor_bus.wait(any_of=[job], max_s=10)
+    assert r["reason"] == "ready" and r["bypass"] is None
+    assert any("a guest is speaking" in i for i in r["items"])
+
+
+def test_a_bypass_wake_before_the_wait_does_not_end_it():
+    _gated("ears", r"\bboss\b")
+    monitor_bus.emit("ears", "boss, earlier")
+    job = _sid(ec.fn("sleep 0.5; echo J", timeout=30, background=True, new_session=True))
+    r = monitor_bus.wait(any_of=[job], max_s=10)
+    assert r["reason"] == "ready"
+
+
 def test_wait_times_out_with_the_running_list():
     b = _sid(ec.fn("sleep 2; echo B", timeout=30, background=True, new_session=True))
     out = wait_fn(max_s=0.4)

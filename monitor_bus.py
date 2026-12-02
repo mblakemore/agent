@@ -198,6 +198,7 @@ class Source:
         self.held = []
         self.held_chars = 0
         self.events = 0                       # items this source has put on the bus
+        self.urgent = 0                       # of those, wakes its bypass pattern matched
         self.done = False                     # sessions and subagents: finished
         self.reported = False                 # the model read the result another way
         self.started = time.time()
@@ -330,6 +331,10 @@ class _Bus:
         if cfg["verdict_log"]:
             _gate.append_verdict(cfg["log_dir"], src.label, v)
         if v.verdict == _gate.WAKE:
+            if v.how == "bypass":
+                # The operator's own must-see pattern: it ends a wait on other sources too.
+                with self._lock:
+                    src.urgent += 1
             # One item, digest first: an idle loop that takes a single item from the
             # queue gets the whole story, never the digest alone.
             digest = self._take_held(src, reason="woken")
@@ -458,16 +463,21 @@ class _Bus:
 
         No filters: the first enqueue ends it. `any_of`: an item (or completion) from one
         of those sources. `all_of`: every listed source done. A typed line ends it at
-        once (re-enqueued for the loop) with interrupted="user input". Items that arrive
-        meanwhile are collected and returned, since they would be delivered next anyway.
-        Returns {"items": [text], "elapsed": s, "interrupted": str|None, "reason": str}.
+        once (re-enqueued for the loop) with interrupted="user input". A wake that matched
+        a gated source's bypass pattern ends a filtered wait too (reason "bypass",
+        "bypass" names the source): the pattern marks what must be seen now, and a wait
+        that named other sources must not sit on it. Items that arrive meanwhile are
+        collected and returned, since they would be delivered next anyway.
+        Returns {"items": [text], "elapsed": s, "interrupted": str|None, "reason": str,
+        "bypass": source id|None}.
         """
         any_of = [str(x).strip() for x in (any_of or []) if str(x).strip()]
         all_of = [str(x).strip() for x in (all_of or []) if str(x).strip()]
         start = time.monotonic()
         deadline = start + max(0.0, float(max_s))
         snapshot = {x.id: x.events for x in self.list_sources()}
-        items, interrupted, reason = [], None, "timeout"
+        urgent = {x.id: x.urgent for x in self.list_sources()}
+        items, interrupted, reason, bypassed = [], None, "timeout", None
         if self.pending_control():
             # A slash command or 'exit' typed earlier is held for the loop until this turn
             # ends; waiting would only be interrupted by it again, at once, every time.
@@ -480,6 +490,12 @@ class _Bus:
                 if src is None or src.done or src.events > snapshot.get(sid, 0):
                     return True
             return False
+
+        def _bypass_fired():
+            for x in self.list_sources():
+                if x.urgent > urgent.get(x.id, 0):
+                    return x.id
+            return None
 
         def _all_done():
             return all((self.source(sid) is None or self.source(sid).done) for sid in all_of)
@@ -508,6 +524,11 @@ class _Bus:
                 if _any_fired():
                     reason = "ready"
                     break
+            if all_of or any_of:
+                bypassed = _bypass_fired()
+                if bypassed:
+                    reason = "bypass"
+                    break
             elif items:
                 reason = "ready"
                 break
@@ -516,7 +537,7 @@ class _Bus:
                 break
             with self._cv:
                 self._cv.wait(min(0.25, deadline - now))
-        if reason in ("ready", "all done"):
+        if reason in ("ready", "all done", "bypass"):
             # A moment for whatever else was about to land, so one wake carries it all.
             time.sleep(0.1)
             for kind, text in self.drain_items(with_digests=False):
@@ -527,7 +548,7 @@ class _Bus:
                     items.append(text)
         items += self.take_held_digests() if items else []
         return {"items": items, "elapsed": time.monotonic() - start,
-                "interrupted": interrupted, "reason": reason}
+                "interrupted": interrupted, "reason": reason, "bypass": bypassed}
 
     def arm(self, label, command, interval=_DEFAULT_INTERVAL, cmd_timeout=None,
             prefix="", dedup=True, persist=False, path=None, brief="", bypass="", quiet=""):
