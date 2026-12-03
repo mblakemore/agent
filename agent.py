@@ -6695,7 +6695,7 @@ class _Run:
                     self.log.info("tool.alias %s->%s", self.func_name, _resolved)
                     telemetry.record_patch_event("tool_alias", kind="fired")
                     self.func_name = _resolved
-            self.func_args = json.loads(self.raw_args)
+            self.func_args = _ta.loads_args(self.raw_args)
             # Coerce non-dict JSON values (null, [], 42, "str") to {}
             # so that **-unpack never raises TypeError (#859).
             # Consistent with _get_tc_args (line ~3218).

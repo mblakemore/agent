@@ -219,6 +219,15 @@ def sanitize_tool_args(func_name, args, log):
     return fixed
 
 
+def loads_args(raw_args):
+    """A tool call's arguments parsed as JSON. No arguments at all (an empty string or
+    None, which is what a streamed call to a tool with nothing to pass arrives as) is {},
+    not a parse error: a bare `wait` was refused as garbled otherwise."""
+    if raw_args is None or (isinstance(raw_args, str) and not raw_args.strip()):
+        return {}
+    return json.loads(raw_args)
+
+
 def repair_tool_args(func_name, raw_args, log):
     """Arguments for a tool call whose JSON did not parse.
 
