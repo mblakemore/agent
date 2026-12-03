@@ -315,3 +315,86 @@ def test_question_set(corpus, question, answer):
 def test_the_config_defaults_are_the_module_defaults():
     import agent_config
     assert agent_config.DEFAULTS["recall"] == recall_index.DEFAULTS
+
+
+# ── date words ────────────────────────────────────────────────────────────
+def test_date_words():
+    import datetime
+    wed = datetime.date(2026, 12, 2)
+    day = lambda n: wed + datetime.timedelta(days=n)
+    dw = recall_index.date_words
+    assert dw("what are we doing Monday?", wed) == {day(5)}
+    assert dw("next Monday", wed) == {day(5), day(12)}
+    assert dw("anything tomorrow", wed) == {day(1)}
+    assert dw("what did we do yesterday", wed) == {day(-1)}
+    assert dw("on Wednesday", wed) == {wed}
+    assert dw("last Friday", wed) == {day(-5)}
+    assert dw("December 7th", wed) == {day(5)}
+    assert dw("the 7th", wed) == {day(5)}
+    assert dw("the 1st", wed) == {datetime.date(2027, 1, 1)}
+    assert len(dw("next week", wed)) == 7 and day(5) in dw("next week", wed)
+    assert dw("this weekend", wed) == {day(3), day(4)}
+    assert dw("I'm doing great", wed) == set()
+
+
+def test_today_in_takes_a_timezone_and_survives_a_bad_one():
+    import datetime
+    assert isinstance(recall_index.today_in("Pacific/Kiritimati"), datetime.date)
+    assert recall_index.today_in("Not/AZone") == datetime.date.today()
+
+
+def test_a_question_about_a_day_finds_the_record_that_names_it(tmp_path):
+    import datetime
+    root = str(tmp_path)
+    _write(root, "notes.jsonl", "".join(json.dumps(n) + "\n" for n in [
+        {"id": "a", "at": 1796000000, "note": "Team offsite is on December 7th at the lake house."},
+        {"id": "b", "at": 1796000000, "note": "Every Monday the backup job runs before sunrise."},
+        {"id": "c", "at": 1796000000, "note": "Invoice run happens on 2026-12-15."},
+    ]))
+    ix = _index(root, sources=[{"name": "notes", "kind": "jsonl", "path": "notes.jsonl"}])
+    wed = datetime.date(2026, 12, 2)
+    hits = ix.search("what are we doing Monday?", today=wed)
+    assert hits[0].cite.endswith(":a") and hits[0].on == "2026-12-07" and hits[0].coverage >= 0.8
+    assert "names 2026-12-07" in hits[0].line()
+    assert all(h.on == "" for h in hits[1:])                 # "Monday" as a word is not searched
+    assert [h.cite[-1] for h in ix.search("anything planned for the 15th?", today=wed) if h.on] == ["c"]
+    assert ix.search("what about tomorrow?", today=wed) == []            # nothing names Dec 3
+
+
+# ── entities ──────────────────────────────────────────────────────────────
+def test_about_filters_by_a_configured_entity_and_its_aliases(corpus):
+    ents = [{"name": "Dana", "aliases": ["D. Okafor"]}, "Priya", "relay"]
+    _write(corpus, "docs/people.md", "# Contacts\n\nD. Okafor runs facilities.\n\n## Other\n\nDanalytics is a vendor.\n")
+    ix = _index(corpus, entities=ents)
+    cites = {h.cite for h in ix.search("", about="Dana")}
+    assert cites == {"state/notes.jsonl:n4", "state/decisions.jsonl:d2", "docs/people.md#Contacts"}
+    assert {h.cite for h in ix.search("", about="d. okafor")} == cites          # an alias, any case
+    assert [h.cite for h in ix.search("footer", about="Dana")] == ["state/decisions.jsonl:d2"]
+    assert ix.search("footer", about="Priya") == [] and ix.search("footer", about="Nobody") == []
+    assert ix.entity("RELAY") == "relay" and ix.entity("someone") is None
+
+
+def test_changing_the_entities_rebuilds_a_saved_index(corpus, tmp_path):
+    db = str(tmp_path / "ix" / "index.db")
+    src = [{"name": "notes", "kind": "jsonl", "path": "state/notes.jsonl", "text": ["note"]}]
+    a = recall_index.Index({"sources": src, "db": db}, cwd=corpus)
+    a.refresh(force=True)
+    assert a.search("", about="Dana") == []
+    a.close()
+    b = recall_index.Index({"sources": src, "db": db, "entities": ["Dana"]}, cwd=corpus)
+    assert b.refresh(force=True) == 1                         # read again, unchanged file or not
+    assert [h.cite for h in b.search("", about="Dana")] == ["state/notes.jsonl:n4"]
+
+
+def test_one_long_document_does_not_fill_the_result(tmp_path):
+    root = str(tmp_path)
+    _write(root, "docs/long.md", "# Long\n\n" + "".join(f"## Part {i}\n\nThe heron migration study, part {i}.\n\n" for i in range(6)))
+    _write(root, "docs/short.md", "# Short\n\nA heron was seen.\n")
+    _write(root, "notes.jsonl", "".join(json.dumps({"id": f"n{i}", "note": f"heron note {i}"}) + "\n" for i in range(3)))
+    ix = _index(root, sources=[{"name": "docs", "kind": "markdown", "path": "docs"},
+                               {"name": "notes", "kind": "jsonl", "path": "notes.jsonl"}])
+    top = ix.search("heron migration study", limit=5)
+    assert sum(h.path == "docs/long.md" for h in top) == 2 and len(top) == 5
+    assert sum(h.source == "notes" for h in top) >= 2            # lines of one jsonl file are separate records
+    only = ix.search("heron migration study", sources=["docs"], limit=6)
+    assert len(only) == 6 and sum(h.path == "docs/long.md" for h in only) == 5   # room left: the rest follow

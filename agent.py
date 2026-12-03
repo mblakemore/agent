@@ -92,6 +92,7 @@ from token_utils import count_tokens_from_message
 from tools import MAP_FN, tools, load_extra_tools
 import tools as _registry
 import skills as _skills
+import recall_index as _recall_index
 import live_input as _live
 import system_prompt as _sp
 import cicd_gates as _cicd
@@ -1277,6 +1278,15 @@ _skills.configure(_config.get("skills"), cwd=os.getcwd(), complete=_skill_judge,
                   count_tokens=lambda text: count_tokens_from_message({"role": "user", "content": text}),
                   spill_cap=_spill_cap_for_skills())
 _skills.discover(log=logging.getLogger("agent"))
+
+# Recall (recall_index.py): the index of the agent's own stores, and its tool. The tool
+# exists only when recall.sources names something; then it is deferred (in the catalog)
+# unless the config's own tier lists below say otherwise.
+_recall_index.configure(_config.get("recall"), cwd=os.getcwd())
+_registry.GATES["recall"] = lambda: _recall_index.index().enabled
+if "recall" in _registry.DEFINITIONS and _recall_index.index().enabled:
+    _registry.TIERS["recall"] = "deferred"
+    _registry.rebuild()
 
 _TOOL_TIERS = _registry.apply_tiers(
     _TOOLS_CFG, whitelist=_tools_whitelist if isinstance(_tools_whitelist, list) else None,

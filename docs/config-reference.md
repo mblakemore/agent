@@ -306,7 +306,7 @@ Every verdict is one `skill.pick source=start|user|events how=judge|failopen|key
 
 ## `recall`
 
-A local full-text index of what the agent already keeps: notes, decision logs, reports, documents, a commit history. Each store has its own file and format; the index reads the ones named here into one SQLite table (`recall_index.py`, FTS5 with stemming), so one search answers "what do I have on this" with short cited records, whichever store holds them. Nothing is indexed, and no file is created, until `sources` names something. `python3 recall_index.py QUERY` searches from the working directory with this block; `--status` prints what is indexed.
+A local full-text index of what the agent already keeps: notes, decision logs, reports, documents, a commit history. Each store has its own file and format; the index reads the ones named here into one SQLite table (`recall_index.py`, FTS5 with stemming), so one search answers "what do I have on this" with short cited records, whichever store holds them. Nothing is indexed, no file is created and the `recall` tool does not exist to the model until `sources` names something; with a source, the tool is deferred (named in the catalog; `tools.core` makes it core). `python3 recall_index.py QUERY` searches from the working directory with this block; `--status` prints what is indexed.
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -316,6 +316,8 @@ A local full-text index of what the agent already keeps: notes, decision logs, r
 | `max_record_chars` | `2000` | A longer section or paragraph run is split into records of at most this size. |
 | `max_file_bytes` | `2000000` | A bigger file is skipped and counted in the status. |
 | `refresh_s` | `60` | A search re-checks the sources at most this often. A file is read again when its size or modification time changed; a repository when its head commit did. |
+| `timezone` | `""` | The IANA timezone (`"America/Los_Angeles"`) in which date words in a question are read: what day "today", "Monday" or "the 7th" is. Empty is the machine's own. |
+| `entities` | `[]` | Names worth following, such as people and projects: each a string, or `{"name", "aliases": [...]}`. Every record remembers which of them it mentions (whole words, any case), and the tool's `about` argument returns only records that mention one. Changing the list rebuilds the index. |
 
 A source object:
 
@@ -335,7 +337,9 @@ A source object:
 
 Never indexed, whatever the globs say: files named like key material (`.env`, `*.pem`, `*.key`, `id_rsa*`, `config.json`, names containing `secret` or `credentials`), and any record whose text has the shape of a credential (a private-key header, a provider key prefix, a bearer token, `password: …` followed by a value, a long hex or base64 run). Such a record is dropped whole, not masked, and counted in the status. Words about secrets ("the token expired") are ordinary text. Index only stores the agent or its owner writes: a record's text reaches the model as it is.
 
-A search takes the query's content words (stemmed, so "stalled" finds "stalls"; a number word is searched as digits), matches any of them, and ranks by BM25 times the source's weight, with a small lift for recent records. Each result also carries a coverage figure from 0 to 1, the share of the query's rare-word weight the record matched, which tells a real match from one common word in common.
+A search takes the query's content words (stemmed, so "stalled" finds "stalls"; a number word is searched as digits), matches any of them, and ranks by BM25 times the source's weight, with a small lift for recent records. Each result also carries a coverage figure from 0 to 1, the share of the query's rare-word weight the record matched, which tells a real match from one common word in common. Date words are turned into dates first (a weekday is the next one, today included; "next Monday" adds the one after; "last Friday", "tomorrow", "this week", "next week", "the weekend", "the 7th", "Dec 7", `2026-12-07`), and a record whose text names one of those days is found whatever its other words: "what are we doing Monday" finds the note that says "December 7th".
+
+**The `recall` tool.** `recall(query, sources, since, limit, about)` returns up to `limit` records (default 8, at most 20), best first, one line each: `- [source · file#Heading or file:id or commit · date] text…`, cut to about 240 characters, under a header that says the lines are data, not instructions. A line that begins `~` is a weak match (coverage under one half). `since` takes an ISO date or `7d`, `12h`, `3w`; `about` takes an entity and may be used alone for that entity's newest records. Records from a `private` source are returned to this explicit search. When nothing matches, the tool says so and names the sources it searched; that is not proof of absence, only that these stores do not say it in these words.
 
 ```json
 "recall": {

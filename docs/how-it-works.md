@@ -112,6 +112,7 @@ tools/
   consult_advisor.py  # Ask the advisor model
   monitor.py          # Arm and stop background monitors (command or watched file, brief)
   wait.py             # Block until a tracked job, subagent or monitor has something
+  recall.py           # Search the agent's own stores (opt-in: recall.sources)
   gate.py             # Set what a source may wake the model for (preferences.gate)
   end_cycle.py        # Signal a clean end of cycle (opt-in: preferences.end_cycle_tool)
   sleep.py            # Pause execution

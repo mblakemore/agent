@@ -83,6 +83,8 @@ DEFAULTS = {
         "max_record_chars": 2000,    # a longer section is split
         "max_file_bytes": 2000000,   # a bigger file is skipped
         "refresh_s": 60,             # how often a search may re-check the sources
+        "timezone": "",              # IANA name for "today" in date words; "" is the machine's
+        "entities": [],              # names to follow: "name" or {"name", "aliases": [...]}
     },
     # No model name ships: an empty model takes the server's own (startup reads
     # /v1/models), and /setup writes the one picked.

@@ -29,7 +29,11 @@ the shape of a credential (it is dropped whole, not masked; the count is in `sta
 Search (`search()`): the query's content words, stemmed, any of them; ranked by BM25
 times the source's weight with a small boost for recent records. Each hit carries
 `coverage`, the share of the query's rare-word weight the record matched (0 to 1), so a
-caller can tell a real match from one common word in common.
+caller can tell a real match from one common word in common. Date words in the query
+("Monday", "tomorrow", "next week", "the 7th", "Dec 7") are turned into dates first
+(`date_words`, in `recall.timezone`), and a record that names one of those days is found
+whatever its other words. `recall.entities` lists names worth following (people,
+projects); each record remembers which of them it mentions, and `about=` filters by one.
 """
 
 import datetime
@@ -54,7 +58,10 @@ DEFAULTS = {
     "max_record_chars": 2000,   # a longer section is split
     "max_file_bytes": 2000000,  # a bigger file is skipped
     "refresh_s": 60,            # how often a search may re-check the sources
+    "timezone": "",             # IANA name for "today" in date words; "" is the machine's
+    "entities": [],             # names to follow: "name" or {"name", "aliases": [...]}
 }
+_SCHEMA = 2
 KINDS = ("markdown", "jsonl", "git", "text")
 
 # File names that are key material whatever the source's globs say.
@@ -96,15 +103,28 @@ _WORD_DATE = re.compile(
     r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b"
     r"(?!\s*(?::|am\b|pm\b|%))(?:,?\s+(20\d\d))?", re.I)
 _AT_FIELDS = ("at", "created", "date", "ts", "time", "start", "saved")
+_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+_DAY_WORD = re.compile(r"\b(?:(next|last|this|coming)\s+)?"
+                       r"(mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?s?\b", re.I)
+_ORDINAL = re.compile(r"\bthe\s+(\d{1,2})(?:st|nd|rd|th)\b", re.I)
+# Words that only say when: once they have become dates they are not searched as words.
+_WHEN_WORDS = frozenset(_WEEKDAYS + [d + "s" for d in _WEEKDAYS] + list(_MONTHS) + """mon tue tues wed
+thu thur thurs fri sat sun january february march april june july august september october november
+december sept today tonight tomorrow yesterday week weekend morning afternoon evening next last
+coming""".split())
+_PER_FILE = 2           # records one markdown or text file may put in a result before others
+_DATE_BONUS = 6.0       # rank added to a record that names a day the query points at
+_DATE_COVERAGE = 0.8    # ... and the least coverage such a record is given
 _RECENT_BOOST, _RECENT_DAYS = 0.25, 60.0
 
 
 class Hit:
-    __slots__ = ("source", "cite", "at", "text", "path", "private", "score", "coverage")
+    __slots__ = ("source", "cite", "at", "text", "path", "private", "score", "coverage", "on")
 
-    def __init__(self, source, cite, at, text, path, private, score, coverage):
+    def __init__(self, source, cite, at, text, path, private, score, coverage, on=""):
         self.source, self.cite, self.at, self.text = source, cite, at, text
         self.path, self.private, self.score, self.coverage = path, private, score, coverage
+        self.on = on            # the day the query pointed at that this record names, if any
 
     @property
     def day(self):
@@ -112,7 +132,8 @@ class Hit:
 
     def line(self, chars=200):
         """`[source · cite · day] text…`, the text on one line and cut to `chars`."""
-        head = " · ".join(p for p in (self.source, self.cite, self.day) if p)
+        head = " · ".join(p for p in (self.source, self.cite, self.day,
+                                      f"names {self.on}" if self.on else "") if p)
         body = " ".join(self.text.split())
         return f"[{head}] {body[:chars]}{'…' if len(body) > chars else ''}"
 
@@ -158,6 +179,61 @@ def dates_in(text, ref=None):
         except ValueError:
             pass
     return sorted(d.isoformat() for d in found)
+
+
+def today_in(timezone=""):
+    """Today's date in an IANA timezone ("" or an unknown name: the machine's own)."""
+    if timezone:
+        try:
+            from zoneinfo import ZoneInfo
+            return datetime.datetime.now(ZoneInfo(str(timezone))).date()
+        except Exception:  # noqa: BLE001 — a bad name must not break a search
+            _log.warning("recall: unknown timezone %r, using the machine's", timezone)
+    return datetime.date.today()
+
+
+def date_words(text, today=None):
+    """The days a question points at, as a set of dates: a weekday ("Monday" is the next
+    one, today included; "next Monday" also the one after; "last Friday" the one before),
+    today, tomorrow, yesterday, this week, next week, the weekend, "the 7th" (the next such
+    day, this month or next) and written dates."""
+    today = today or datetime.date.today()
+    out, low, day = set(), text.lower(), datetime.timedelta(days=1)
+    if re.search(r"\btoday\b|\btonight\b|\bthis (?:morning|afternoon|evening)\b", low):
+        out.add(today)
+    if re.search(r"\btomorrow\b", low):
+        out.add(today + day)
+    if re.search(r"\byesterday\b", low):
+        out.add(today - day)
+    for m in _DAY_WORD.finditer(text):
+        index = next(i for i, w in enumerate(_WEEKDAYS) if w.startswith(m.group(2).lower()[:3]))
+        mod = (m.group(1) or "").lower()
+        if mod == "last":
+            out.add(today - day * ((today.weekday() - index) % 7 or 7))
+            continue
+        ahead = (index - today.weekday()) % 7
+        out.add(today + day * ahead)
+        if mod == "next":
+            out.add(today + day * (ahead + 7))
+    monday = today - day * today.weekday()
+    if re.search(r"\bthis week\b", low):
+        out.update(monday + day * i for i in range(7))
+    if re.search(r"\bnext week\b", low):
+        out.update(monday + day * (7 + i) for i in range(7))
+    if re.search(r"\b(?:this|the) weekend\b", low):
+        out.update({monday + day * 5, monday + day * 6})
+    out.update(datetime.date.fromisoformat(d) for d in dates_in(text, today))
+    for m in _ORDINAL.finditer(text):
+        for months in (0, 1):
+            year, month = today.year + (today.month - 1 + months) // 12, (today.month - 1 + months) % 12 + 1
+            try:
+                d = datetime.date(year, month, int(m.group(1)))
+            except ValueError:
+                continue
+            if d >= today:
+                out.add(d)
+                break
+    return out
 
 
 def _epoch(value):
@@ -323,6 +399,7 @@ class Index:
                 self.cfg[k] = v
         self.cwd = os.path.realpath(cwd or os.getcwd())
         self.sources = [s for s in (self._source(e) for e in self.cfg["sources"] or []) if s]
+        self.entities = self._entities(self.cfg["entities"])
         self._lock = threading.RLock()
         self._db = None
         self._checked = 0.0
@@ -331,6 +408,27 @@ class Index:
     @property
     def enabled(self):
         return bool(self.sources)
+
+    @staticmethod
+    def _entities(entries):
+        """[(name, compiled pattern over the name and its aliases)]."""
+        out = []
+        for e in entries or []:
+            name = (e.get("name") if isinstance(e, dict) else e) or ""
+            names = [str(name)] + [str(a) for a in (e.get("aliases") or [])] if isinstance(e, dict) else [str(name)]
+            names = [n.strip() for n in names if n and str(n).strip()]
+            if not names:
+                continue
+            alt = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+            out.append((names[0], re.compile(r"(?<![A-Za-z0-9])(?:" + alt + r")(?![A-Za-z0-9])", re.I)))
+        return out
+
+    def entity(self, name):
+        """The configured entity a name or alias refers to, or None."""
+        for canon, rx in self.entities:
+            if canon.lower() == str(name).strip().lower() or rx.fullmatch(str(name).strip()):
+                return canon
+        return None
 
     def _source(self, entry):
         if not isinstance(entry, dict):
@@ -364,9 +462,18 @@ class Index:
                 path = path if os.path.isabs(path) else os.path.join(self.cwd, path)
                 os.makedirs(os.path.dirname(path), exist_ok=True)
             db = sqlite3.connect(path, check_same_thread=False, timeout=10)
+            db.execute("create table if not exists meta(k text primary key, v text)")
+            # What a record's shape depends on: a change means every record is stale.
+            shape = json.dumps([_SCHEMA, int(self.cfg["max_record_chars"]),
+                                [(n, rx.pattern) for n, rx in self.entities]])
+            row = db.execute("select v from meta where k='shape'").fetchone()
+            if row is None or row[0] != shape:
+                db.execute("drop table if exists rec")
+                db.execute("drop table if exists seen")
+                db.execute("insert or replace into meta values ('shape', ?)", (shape,))
             db.execute("create virtual table if not exists rec using fts5("
                        "text, source unindexed, cite unindexed, at unindexed, path unindexed, "
-                       "private unindexed, weight unindexed, dates unindexed, "
+                       "private unindexed, weight unindexed, dates unindexed, ents unindexed, "
                        "tokenize='porter unicode61')")
             db.execute("create table if not exists seen("
                        "source text, path text, sig text, dropped integer default 0, "
@@ -418,10 +525,11 @@ class Index:
                 dropped += 1
                 continue
             ref = datetime.date.fromtimestamp(at) if at else None
-            db.execute("insert into rec(text, source, cite, at, path, private, weight, dates) "
-                       "values (?,?,?,?,?,?,?,?)",
+            ents = [canon for canon, rx in self.entities if rx.search(text)]
+            db.execute("insert into rec(text, source, cite, at, path, private, weight, dates, ents) "
+                       "values (?,?,?,?,?,?,?,?,?)",
                        (text, src["name"], cite, at, path, int(src["private"]), src["weight"],
-                        " ".join(dates_in(text, ref))))
+                        " ".join(dates_in(text, ref)), "\x1f".join([""] + ents + [""]) if ents else ""))
         return dropped
 
     def _refresh_files(self, db, src):
@@ -545,19 +653,33 @@ class Index:
                     "dropped_for_secrets": dropped, "files_skipped": dict(self.skipped)}
 
     # ── search ───────────────────────────────────────────────────────────
-    def search(self, query, sources=None, since=None, limit=8, private=True, refresh=True):
+    def search(self, query, sources=None, since=None, limit=8, private=True, refresh=True,
+               about=None, today=None):
         """The best records for a query, as Hit objects, best first.
 
         `sources`: names to search (default all). `since`: epoch seconds or an ISO date;
         older records are left out. `private=False` leaves out sources marked private.
+        `about`: a configured entity (or one of its aliases); only records that mention it.
+        A record that names a day the query points at is found whatever its other words;
+        an empty query with `about` lists that entity's newest records.
         """
-        terms = query_terms(query)
-        if not self.enabled or not terms:
+        if not self.enabled:
+            return []
+        query = str(query or "")
+        days = sorted(d.isoformat() for d in date_words(query, today or today_in(self.cfg["timezone"])))
+        terms = [t for t in query_terms(query) if not (days and t in _WHEN_WORDS)]
+        entity = None
+        if about:
+            entity = self.entity(about)
+            if entity is None:
+                return []
+        if not terms and not days and entity is None:
             return []
         if refresh:
             self.refresh()
         floor = _epoch(since)
         wanted = {str(s) for s in sources} if sources else None
+        cols = "rowid, text, source, cite, at, path, private, weight, dates, ents"
         with self._lock:
             db = self._conn()
             total = db.execute("select count(*) from rec").fetchone()[0]
@@ -576,26 +698,47 @@ class Index:
                 idf[t] = math.log((total - len(rows) + 0.5) / (len(rows) + 0.5) + 1.0)
             weight_all = sum(idf.values()) or 1.0
             live = [t for t in terms if holds[t]]
-            if not live:
-                return []
-            match = " OR ".join('"' + t.replace('"', '""') + '"' for t in live)
-            rows = db.execute(
-                "select rowid, bm25(rec), text, source, cite, at, path, private, weight "
-                "from rec where rec match ? order by bm25(rec) limit 400", (match,)).fetchall()
+            found = {}
+            if live:
+                match = " OR ".join('"' + t.replace('"', '""') + '"' for t in live)
+                for row in db.execute(f"select bm25(rec), {cols} from rec where rec match ? "
+                                      f"order by bm25(rec) limit 400", (match,)):
+                    found[row[1]] = (-row[0],) + row[2:]
+            for d in days[:14]:                 # records naming a wanted day, matched or not
+                for row in db.execute(f"select {cols} from rec where dates like ?", (f"%{d}%",)):
+                    found.setdefault(row[0], (0.0,) + row[1:])
+            if entity is not None and not terms and not days:
+                for row in db.execute(f"select {cols} from rec where ents like ? "
+                                      f"order by coalesce(at, 0) desc limit 400", (f"%\x1f{entity}\x1f%",)):
+                    found.setdefault(row[0], (1.0,) + row[1:])
         now, hits = time.time(), []
-        for rowid, rank, text, source, cite, at, path, priv, weight in rows:
+        for rowid, (rank, text, source, cite, at, path, priv, weight, dates, ents) in found.items():
             if wanted is not None and source not in wanted:
                 continue
             if priv and not private:
                 continue
             if floor and (not at or at < floor):
                 continue
+            if entity is not None and f"\x1f{entity}\x1f" not in (ents or ""):
+                continue
+            on = next((d for d in days if d in (dates or "")), "")
             age_days = max(0.0, (now - at) / 86400.0) if at else 3650.0
-            score = -rank * float(weight or 1.0) * (1.0 + _RECENT_BOOST * math.exp(-age_days / _RECENT_DAYS))
-            coverage = sum(idf[t] for t in live if rowid in holds[t]) / weight_all
-            hits.append(Hit(source, cite, at, text, path, bool(priv), score, coverage))
-        hits.sort(key=lambda h: (-h.score * (0.5 + h.coverage), h.cite))
-        return hits[:max(1, int(limit))]
+            score = (rank + (_DATE_BONUS if on else 0.0)) * float(weight or 1.0) * \
+                (1.0 + _RECENT_BOOST * math.exp(-age_days / _RECENT_DAYS))
+            coverage = sum(idf[t] for t in live if rowid in holds[t]) / weight_all if terms else 1.0
+            if on:
+                coverage = max(coverage, _DATE_COVERAGE)
+            hits.append(Hit(source, cite, at, text, path, bool(priv), score, coverage, on))
+        hits.sort(key=lambda h: (-h.score * (0.5 + h.coverage), -(h.at or 0), h.cite))
+        # One long document must not fill the answer with its own sections: two records a
+        # file at first, the rest only if there is room left.
+        by_file = {s["name"] for s in self.sources if s["kind"] in ("markdown", "text")}
+        limit, first, rest, seen = max(1, int(limit)), [], [], {}
+        for h in hits:
+            key = (h.source, h.path) if h.source in by_file else (h.source, h.cite)
+            seen[key] = seen.get(key, 0) + 1
+            (first if seen[key] <= _PER_FILE else rest).append(h)
+        return (first + rest)[:limit]
 
 
 # ── module-level instance (agent.py configures it once) ──────────────────────
