@@ -85,6 +85,13 @@ DEFAULTS = {
         "refresh_s": 60,             # how often a search may re-check the sources
         "timezone": "",              # IANA name for "today" in date words; "" is the machine's
         "entities": [],              # names to follow: "name" or {"name", "aliases": [...]}
+        "prefetch": "off",           # "user" (typed input), "events" (bus items) or "both":
+                                     # matching lines are added to the incoming turn
+        "prefetch_events_pattern": "",  # regex over a bus item; group 1 of each match is a question
+        "prefetch_max_lines": 3,
+        "prefetch_budget_ms": 150,   # past this the turn goes on without a block
+        "prefetch_min_coverage": 0.7,
+        "prefetch_again_s": 600,     # a line shown is not shown again for this long
     },
     # No model name ships: an empty model takes the server's own (startup reads
     # /v1/models), and /setup writes the one picked.

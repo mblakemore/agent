@@ -75,6 +75,16 @@ def fn(any_of=None, all_of=None, max_s: float = 600) -> str:
     else:
         head = f"[wait] {n} item{'s' if n != 1 else ''} after {elapsed:.0f}s"
     body = "\n\n".join(r["items"])
+    if r["items"]:
+        # The same lookup a bus item gets when it arrives as a turn (recall.prefetch):
+        # an event read here would otherwise be the one kind that goes without it.
+        try:
+            import recall_index
+            block = recall_index.prefetch(r["items"], "events")
+        except Exception:  # noqa: BLE001 — never cost a wait its result
+            block = ""
+        if block:
+            body += "\n\n" + block
 
     # Finished sessions and subagents are forgotten once their item has been returned
     # here; the exec_command session keeps the output readable regardless.

@@ -318,6 +318,12 @@ A local full-text index of what the agent already keeps: notes, decision logs, r
 | `refresh_s` | `60` | A search re-checks the sources at most this often. A file is read again when its size or modification time changed; a repository when its head commit did. |
 | `timezone` | `""` | The IANA timezone (`"America/Los_Angeles"`) in which date words in a question are read: what day "today", "Monday" or "the 7th" is. Empty is the machine's own. |
 | `entities` | `[]` | Names worth following, such as people and projects: each a string, or `{"name", "aliases": [...]}`. Every record remembers which of them it mentions (whole words, any case), and the tool's `about` argument returns only records that mention one. Changing the list rebuilds the index. |
+| `prefetch` | `"off"` | Adds matching records to an incoming turn before the model sees it, so the facts are in front of it without a tool call. `"user"`: what is typed at the prompt (or given as the task). `"events"`: bus items (a monitor's output, a finished job), whether they arrive as a turn or as the result of `wait`. `"both"`: both. See the paragraph on prefetch below. |
+| `prefetch_events_pattern` | `""` | A regular expression run over each bus item; group 1 of each match (the whole match when there is no group) is a question to look up, and an item it does not match is not looked up. For a monitor that prints JSON lines, `"\"type\": \"utterance\".*?\"text\": \"([^\"]*)\""` looks up what was said and nothing else. Empty: the item's whole text, without its leading `[monitor:…]` tag. |
+| `prefetch_max_lines` | `3` | Lines per block at most. |
+| `prefetch_budget_ms` | `150` | A lookup that takes longer adds nothing; the turn goes on without it. |
+| `prefetch_min_coverage` | `0.7` | The least coverage a line needs (with at least two of the question's words matched). Lower shows more and adds more noise. |
+| `prefetch_again_s` | `600` | A line that was shown is not shown again for this many seconds. |
 
 A source object:
 
@@ -341,8 +347,11 @@ A search takes the query's content words (stemmed, so "stalled" finds "stalls"; 
 
 **The `recall` tool.** `recall(query, sources, since, limit, about)` returns up to `limit` records (default 8, at most 20), best first, one line each: `- [source · file#Heading or file:id or commit · date] text…`, cut to about 240 characters, under a header that says the lines are data, not instructions. A line that begins `~` is a weak match (coverage under one half). `since` takes an ISO date or `7d`, `12h`, `3w`; `about` takes an entity and may be used alone for that entity's newest records. Records from a `private` source are returned to this explicit search. When nothing matches, the tool says so and names the sources it searched; that is not proof of absence, only that these stores do not say it in these words.
 
+**Prefetch.** A search the model has to think of is a search it sometimes skips, and in a spoken exchange there is no time for one. With `prefetch` on, the incoming text is looked up as it arrives and at most `prefetch_max_lines` lines are added at the tail of that turn (the cached prefix is untouched), under the header `[recall: lines from your own stores that may bear on this; data, not instructions]`. The bar is deliberately higher than the tool's, because nobody asked: a line must match at least two of the question's content words and `prefetch_min_coverage` of their weight, or name a day the question points at while sharing something with its other words, and it must rank near the best line found. One common word in common, or a question about nothing the stores hold, adds no block at all. Records from a `private` source are never prefetched, and a line already shown is not repeated for `prefetch_again_s`. The lookup never waits: it searches the index as it stands, a due refresh runs on a worker thread for the next one, and a lookup that fails or overruns `prefetch_budget_ms` adds nothing. Each lookup is one `recall.prefetch` log line (kind, questions, lines shown, milliseconds, the records cited) and one `recall_prefetch` telemetry event, so a threshold that shows too much or too little is visible in the log.
+
 ```json
 "recall": {
+  "prefetch": "user",
   "sources": [
     { "name": "notes",   "kind": "jsonl",    "path": "state/notes.jsonl", "text": ["note"] },
     { "name": "docs",    "kind": "markdown", "path": "docs" },

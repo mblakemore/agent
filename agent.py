@@ -219,7 +219,16 @@ def _drain_monitor_injections(conversation_history, framing=None):
     body = "\n\n".join(items)
     if framing:
         body = framing + "\n\n" + body
+    # Recall prefetch (recall.prefetch): lines from the agent's own stores that bear on
+    # what was typed or what a bus item says, at the tail of the turn. "" when off,
+    # when nothing clears its bar, or when it would take longer than its budget.
+    recalled = [b for b in (_recall_index.prefetch(typed, "user") if typed else "",
+                            _recall_index.prefetch(events, "events") if events else "") if b]
+    if recalled:
+        body += "\n\n" + "\n\n".join(recalled)
     msg = {"role": "user", "content": body}
+    if _recall_index.index().prefetch_mode != "off":
+        msg["_recall"] = True      # looked up here: the run's entry does not look again
     conversation_history.append(msg)
     # Skills (`pick: "always"`): a typed line is judged like any user message, bus
     # items only when `pick_on_events` is on; never blocks (a worker thread).
@@ -1677,6 +1686,24 @@ def _skills_on_entry(conversation_history, log):
             log.info("skills at start: load %s, suggest %s", loads or "-", suggests or "-")
     else:
         _skills.PICKER.kick(msg["content"], source="user")
+
+
+def _recall_on_entry(conversation_history, log):
+    """At the start of a run: the user's message that is about to be answered (the last
+    in the history, not yet looked up) gets the recall prefetch block, when
+    `recall.prefetch` covers typed input. A turn that came off the bus was looked up
+    when it was built."""
+    if not conversation_history:
+        return
+    msg = conversation_history[-1]
+    if msg.get("role") != "user" or not isinstance(msg.get("content"), str) or msg.get("_recall"):
+        return
+    msg["_recall"] = True
+    block = _recall_index.prefetch([msg["content"]], "user")
+    if block:
+        msg["content"] += "\n\n" + block
+        msg.pop("_tokens", None)
+        log.info("recall.prefetch added %d line(s) to the user's message", block.count("\n"))
 
 
 def _tool_args_complete(tool_call):
@@ -4376,6 +4403,7 @@ class _Run:
         # Skills: the first message of the session is judged now (nothing is cached yet);
         # later ones on a worker thread. Queued loads join the newest message at the turn.
         _skills_on_entry(self.conversation_history, self.log)
+        _recall_on_entry(self.conversation_history, self.log)
         # end_cycle is unlocked (appended to _session_tools) after the first nudge
         # fires so the agent can't skip the cycle by calling it before doing work.
         self._end_cycle_unlocked = not _END_CYCLE_ENABLED  # off (the default): never offered
