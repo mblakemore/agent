@@ -4,7 +4,7 @@ Every key the agent reads from its config file, with its default. All sections a
 
 The agent looks for `.agent/config.json` first, then falls back to `config.json` in the working directory (wherever you run `agent.py` from). Putting it under `.agent/` keeps your local, key-bearing config alongside the other runtime files. When you run inside a git repo, the agent best-effort adds `.agent/` and `config.json` to `.gitignore` so your config (which may hold API keys) and runtime state never get committed. Outside a repo it leaves the directory untouched.
 
-Sections, in the order a config file usually grows: [`backends`](#backends) · [`generation`](#generation) · [`think`](#think) · [`context`](#context) · [`cycle`](#cycle) · [`limits`](#limits) · [`retry`](#retry) · [`advisor`](#advisor) · [`subagent`](#subagent) · [`bedrock`](#bedrock) · [`preferences`](#preferences) · [`tools`](#tools) · [`skills`](#skills) · [`command_guards`](#command_guards) · [`allow_catastrophic_commands`](#allow_catastrophic_commands) · [`interactive`](#interactive) · [`log_dir`, `log_prefix`](#log_dir-and-log_prefix) · [`env`](#env) · [`bootstrap`](#bootstrap) · [`llamacpp`](#llamacpp) · [the monitors file](#the-monitors-file) · [full example](#full-example). Environment variables are on the [CLI page](cli.md#environment-variables).
+Sections, in the order a config file usually grows: [`backends`](#backends) · [`generation`](#generation) · [`think`](#think) · [`context`](#context) · [`cycle`](#cycle) · [`limits`](#limits) · [`retry`](#retry) · [`advisor`](#advisor) · [`subagent`](#subagent) · [`bedrock`](#bedrock) · [`preferences`](#preferences) · [`tools`](#tools) · [`skills`](#skills) · [`recall`](#recall) · [`command_guards`](#command_guards) · [`allow_catastrophic_commands`](#allow_catastrophic_commands) · [`interactive`](#interactive) · [`log_dir`, `log_prefix`](#log_dir-and-log_prefix) · [`env`](#env) · [`bootstrap`](#bootstrap) · [`llamacpp`](#llamacpp) · [the monitors file](#the-monitors-file) · [full example](#full-example). Environment variables are on the [CLI page](cli.md#environment-variables).
 
 ## `backends`
 
@@ -303,6 +303,50 @@ When there is at least one skill and `tools.catalog` is on, the system prompt ga
 ```
 
 Every verdict is one `skill.pick source=start|user|events how=judge|failopen|keywords|none|dropped picked=… suggested=… ms=…` line in the session log (`failopen` adds `err=`; `none` means nothing to pick from; `dropped` is a verdict overtaken by a newer message) and one telemetry event; every load is `skill.load name=… tokens=… by=model|picker|command|keywords`. An identity file can then say "the `meetings` skill covers calls" instead of carrying a reading list. Note that the harness adds `.agent/` to `.gitignore`, so skills a project keeps under version control belong in `.claude/skills/` or a directory named in `dirs`.
+
+## `recall`
+
+A local full-text index of what the agent already keeps: notes, decision logs, reports, documents, a commit history. Each store has its own file and format; the index reads the ones named here into one SQLite table (`recall_index.py`, FTS5 with stemming), so one search answers "what do I have on this" with short cited records, whichever store holds them. Nothing is indexed, and no file is created, until `sources` names something. `python3 recall_index.py QUERY` searches from the working directory with this block; `--status` prints what is indexed.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `sources` | `[]` | What to index: a list of source objects, described below. |
+| `db` | `".agent/recall/index.db"` | Where the index is kept, relative to the working directory. It holds what the sources hold, so it is created readable by its owner only; delete it to rebuild from nothing. |
+| `max_records` | `50000` | Over this the oldest records are dropped first, with a log line. |
+| `max_record_chars` | `2000` | A longer section or paragraph run is split into records of at most this size. |
+| `max_file_bytes` | `2000000` | A bigger file is skipped and counted in the status. |
+| `refresh_s` | `60` | A search re-checks the sources at most this often. A file is read again when its size or modification time changed; a repository when its head commit did. |
+
+A source object:
+
+| Field | Description |
+| --- | --- |
+| `name` | The label results carry, and the name a search filters by. Required. |
+| `kind` | `"markdown"`: one record per heading section, cited as `file#Heading`, with the headings above it kept as context. `"jsonl"`: one record per line, cited by the object's `id` or the line number. `"git"`: one record per commit (subject and body), cited by the short hash. `"text"`: paragraphs of plain files, merged up to `max_record_chars`. Required. |
+| `path` | A file, a directory (every `*.md` or `*.jsonl` under it, or every file for `text`) or a glob (`**` crosses directories), relative to the working directory. For `git`, the repository. Required. |
+| `text` | `jsonl` only: the fields to index. Default: every string in the object, lists and nested objects included. |
+| `at` | `jsonl` only: the field holding the record's time, as epoch seconds or an ISO date. Default: the first present of `at`, `created`, `date`, `ts`, `time`, `start`, `saved`. A record with none has no date. |
+| `since` | `git` only: how far back to read, in any form `git log --since` takes. |
+| `exclude` | Globs of files to leave out, matched against the path and the file name. |
+| `skip` | A regular expression: a record it matches is not indexed. |
+| `weight` | Multiplies the rank of this source's records (default `1`). |
+| `private` | `true`: these records are returned only to a search that asks for private records. |
+| `max_records` | A cap for this source alone; the oldest go first. |
+
+Never indexed, whatever the globs say: files named like key material (`.env`, `*.pem`, `*.key`, `id_rsa*`, `config.json`, names containing `secret` or `credentials`), and any record whose text has the shape of a credential (a private-key header, a provider key prefix, a bearer token, `password: …` followed by a value, a long hex or base64 run). Such a record is dropped whole, not masked, and counted in the status. Words about secrets ("the token expired") are ordinary text. Index only stores the agent or its owner writes: a record's text reaches the model as it is.
+
+A search takes the query's content words (stemmed, so "stalled" finds "stalls"; a number word is searched as digits), matches any of them, and ranks by BM25 times the source's weight, with a small lift for recent records. Each result also carries a coverage figure from 0 to 1, the share of the query's rare-word weight the record matched, which tells a real match from one common word in common.
+
+```json
+"recall": {
+  "sources": [
+    { "name": "notes",   "kind": "jsonl",    "path": "state/notes.jsonl", "text": ["note"] },
+    { "name": "docs",    "kind": "markdown", "path": "docs" },
+    { "name": "commits", "kind": "git",      "path": ".", "since": "6 months ago" },
+    { "name": "reports", "kind": "text",     "path": "reports/*.txt", "private": true }
+  ]
+}
+```
 
 ## `command_guards`
 

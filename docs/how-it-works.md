@@ -90,6 +90,7 @@ theme.py, spinner.py  # Colors and spinner
 cancel.py             # Double-escape cancel handler
 escalation_policy.py  # When to consult the advisor
 phase_engine.py       # Phase machine for scaffolded agents
+recall_index.py       # A full-text index of the agent's own stores (recall)
 monitor_bus.py        # The event bus: monitors, sessions and subagents as sources; wait
 gate.py               # The cheap judge in front of a gated source, and its digests
 token_utils.py        # Token counting (tokenizer or char estimate)

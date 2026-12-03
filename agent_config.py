@@ -74,6 +74,16 @@ DEFAULTS = {
         "max_picks_per_turn": 2,
         "pick_timeout_s": 15,
     },
+    # Recall (recall_index.py): a local full-text index of the stores the agent already
+    # keeps (notes, logs, documents, commit history). Off until a source is named.
+    "recall": {
+        "sources": [],               # [{name, kind, path, ...}]: what to index
+        "db": ".agent/recall/index.db",
+        "max_records": 50000,        # over this the oldest records go first
+        "max_record_chars": 2000,    # a longer section is split
+        "max_file_bytes": 2000000,   # a bigger file is skipped
+        "refresh_s": 60,             # how often a search may re-check the sources
+    },
     # No model name ships: an empty model takes the server's own (startup reads
     # /v1/models), and /setup writes the one picked.
     "llm": {"base_url": "http://127.0.0.1:8080", "model": ""},
