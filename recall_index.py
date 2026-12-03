@@ -31,7 +31,8 @@ times the source's weight with a small boost for recent records. Each hit carrie
 `coverage`, the share of the query's rare-word weight the record matched (0 to 1), so a
 caller can tell a real match from one common word in common. Date words in the query
 ("Monday", "tomorrow", "next week", "the 7th", "Dec 7") are turned into dates first
-(`date_words`, in `recall.timezone`), and a record that names one of those days is found
+(`date_words`, in `recall.timezone`; a record written on a past day asked about, as in
+"last week", is ranked up too), and a record that names one of those days is found
 whatever its other words. `recall.entities` lists names worth following (people,
 projects); each record remembers which of them it mentions, and `about=` filters by one.
 
@@ -135,6 +136,7 @@ december sept today tonight tomorrow yesterday week weekend morning afternoon ev
 coming""".split())
 _PER_FILE = 2           # records one markdown or text file may put in a result before others
 _DATE_BONUS = 6.0       # rank added to a record that names a day the query points at
+_MADE_BONUS = 3.0       # ... and to one written on such a day, when the day is not ahead
 _DATE_COVERAGE = 0.8    # ... and the least coverage such a record is given
 _RECENT_BOOST, _RECENT_DAYS = 0.25, 60.0
 
@@ -221,8 +223,8 @@ def today_in(timezone=""):
 def date_words(text, today=None):
     """The days a question points at, as a set of dates: a weekday ("Monday" is the next
     one, today included; "next Monday" also the one after; "last Friday" the one before),
-    today, tomorrow, yesterday, this week, next week, the weekend, "the 7th" (the next such
-    day, this month or next) and written dates."""
+    today, tomorrow, yesterday, this week, next week, last week, the weekend, "the 7th" (the
+    next such day, this month or next) and written dates."""
     today = today or datetime.date.today()
     out, low, day = set(), text.lower(), datetime.timedelta(days=1)
     if re.search(r"\btoday\b|\btonight\b|\bthis (?:morning|afternoon|evening)\b", low):
@@ -244,6 +246,8 @@ def date_words(text, today=None):
     monday = today - day * today.weekday()
     if re.search(r"\bthis week\b", low):
         out.update(monday + day * i for i in range(7))
+    if re.search(r"\b(?:last|this past) week\b", low):
+        out.update(monday - day * (7 - i) for i in range(7))
     if re.search(r"\bnext week\b", low):
         out.update(monday + day * (7 + i) for i in range(7))
     if re.search(r"\b(?:this|the) weekend\b", low):
@@ -709,6 +713,8 @@ class Index:
         query = str(query or "")
         days = sorted(d.isoformat() for d in date_words(query, today or today_in(self.cfg["timezone"])))
         terms = [t for t in query_terms(query) if not (days and t in _WHEN_WORDS)]
+        # "last week", "yesterday": what was written then counts too, not only what names the day
+        past = {d for d in days if d <= (today or today_in(self.cfg["timezone"])).isoformat()}
         entity = None
         if about:
             entity = self.entity(about)
@@ -768,7 +774,8 @@ class Index:
                 continue
             on = next((d for d in days if d in (dates or "")), "")
             age_days = max(0.0, (now - at) / 86400.0) if at else 3650.0
-            score = (rank + (_DATE_BONUS if on else 0.0)) * float(weight or 1.0) * \
+            made = bool(past and at and not on and time.strftime("%Y-%m-%d", time.gmtime(at)) in past)
+            score = (rank + (_DATE_BONUS if on else _MADE_BONUS if made else 0.0)) * float(weight or 1.0) * \
                 (1.0 + _RECENT_BOOST * math.exp(-age_days / _RECENT_DAYS))
             words = sum(idf[t] for t in live if rowid in holds[t]) / weight_all if terms else 1.0
             coverage = max(words, _DATE_COVERAGE) if on else words

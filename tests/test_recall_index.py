@@ -4,6 +4,7 @@ A small invented corpus stands in for an agent's stores (notes, a decision log, 
 a commit history); the question set at the bottom is the measure the ranking is held to.
 """
 
+import datetime
 import json
 import os
 import subprocess
@@ -398,3 +399,20 @@ def test_one_long_document_does_not_fill_the_result(tmp_path):
     assert sum(h.source == "notes" for h in top) >= 2            # lines of one jsonl file are separate records
     only = ix.search("heron migration study", sources=["docs"], limit=6)
     assert len(only) == 6 and sum(h.path == "docs/long.md" for h in only) == 5   # room left: the rest follow
+
+
+def test_last_week_is_the_week_before_and_ranks_what_was_written_then(tmp_path):
+    wed = datetime.date(2026, 12, 2)
+    days = recall_index.date_words("what changed last week", wed)
+    assert min(days) == datetime.date(2026, 11, 23) and max(days) == datetime.date(2026, 11, 29) and len(days) == 7
+    stamp = lambda d: datetime.datetime(2026, d[0], d[1], 12, tzinfo=datetime.timezone.utc).timestamp()
+    rows = [{"id": "old", "at": stamp((10, 5)), "note": "the lantern colour was changed to green"},
+            {"id": "then", "at": stamp((11, 25)), "note": "the lantern colour was changed to amber"},
+            {"id": "new", "at": stamp((12, 1)), "note": "the lantern colour was changed to blue"}]
+    with open(os.path.join(str(tmp_path), "n.jsonl"), "w") as f:
+        f.writelines(json.dumps(r) + "\n" for r in rows)
+    ix = recall_index.Index({"db": ":memory:", "sources": [{"name": "n", "kind": "jsonl", "path": "n.jsonl",
+                                                             "text": ["note"]}]}, cwd=str(tmp_path))
+    hits = ix.search("what lantern colour changed last week", today=wed)
+    assert hits[0].cite.endswith(":then") and not hits[0].on
+    assert ix.search("what lantern colour changed", today=wed)[0].cite.endswith(":new")
