@@ -113,9 +113,8 @@ def derive_timeout_s(adv_cfg: dict) -> int:
     return max(_TIMEOUT_FLOOR_S, int(total))
 
 _ADVISOR_SYSTEM = (
-    "You are a slow but powerful advisor (a 744B model) consulted by a fast "
-    "agent that is mid-task. You are on the critical path and every token you "
-    "emit is expensive, so be DECISIVE and BOUNDED: give the single best "
+    "You are an advisor consulted by an agent that is mid-task. You are on the "
+    "critical path and every token you emit is expensive, so be DECISIVE and BOUNDED: give the single best "
     "recommendation, the one reason it wins, and the concrete next action. No "
     "throat-clearing, no options menu, no restating the question. If the brief "
     "is insufficient to decide, say exactly what one fact you need instead of "
@@ -435,10 +434,34 @@ def startup_check(timeout_s: int = 5) -> tuple:
     return result
 
 
+def _is_self_consult(cfg: dict = None) -> bool:
+    """True when the advisor has no endpoint or backend of its own, so
+    ``_read_role`` falls back to MAIN's (the agent consults its own model)."""
+    if cfg is None:
+        cfg = _load_cfg()
+    raw = (cfg.get("advisor", {}) if isinstance(cfg, dict) else {}) or {}
+    return not raw.get("base_url") and not _is_backend_role(raw)
+
+
+def _advisor_label(a: dict) -> str:
+    """How model-visible text names the advisor: the configured model, or, on
+    the self-consult fallback, the agent's own model. Never a hard-coded name."""
+    model = (a.get("model") or "").strip() if isinstance(a, dict) else ""
+    try:
+        cfg = _load_cfg()
+        if _is_self_consult(cfg):
+            return "the same model as you (no separate advisor configured)"
+        if not ((cfg.get("advisor") or {}).get("model")):
+            model = ""   # only _DEFAULTS' placeholder id; don't claim it
+    except Exception:
+        pass
+    return f"the advisor model ({model})" if model else "the advisor model"
+
+
 def consult_advisor(question: str, context: str = "", reason: str = "") -> str:
     """Escalate ONE bounded, hard sub-problem to the heavyweight advisor tier.
 
-    Use SPARINGLY — the advisor is ~30-50x slower than the driver. Reserve for:
+    Use SPARINGLY — the advisor can be much slower than the driver. Reserve for:
     a decision you are genuinely stuck on, a gate you have failed twice, or a
     high-consequence irreversible step. Pose a SPECIFIC question and pass only
     the relevant context (it is auto-compressed before the advisor sees it).
@@ -457,7 +480,7 @@ def consult_advisor(question: str, context: str = "", reason: str = "") -> str:
     a = _read_role("advisor")
     if not a.get("enabled"):
         return ("[advisor tier disabled — proceeding without escalation. "
-                "Enable via config.json \"advisor\".enabled to use GLM.]")
+                "Enable via config.json \"advisor\".enabled to use the advisor model.]")
 
     cap = int(a.get("max_calls_per_task", 3))
     if _session_call_count >= cap:
@@ -470,9 +493,9 @@ def consult_advisor(question: str, context: str = "", reason: str = "") -> str:
 
     total_prefill = _approx_tokens(_ADVISOR_SYSTEM) + _approx_tokens(question) \
         + _approx_tokens(brief)
-    _output(f"⏳ consulting advisor (GLM) — reason={reason or 'unspecified'}, "
+    _output(f"⏳ consulting {_advisor_label(a)} — reason={reason or 'unspecified'}, "
             f"~{total_prefill} prefill tok, cap {a.get('max_tokens')} out. "
-            f"This is the slow tier; expect minutes.")
+            f"This may take minutes.")
 
     user = question if not brief else f"BRIEF:\n{brief}\n\nQUESTION: {question}"
     _session_call_count += 1
@@ -515,20 +538,20 @@ def consult_advisor(question: str, context: str = "", reason: str = "") -> str:
     except requests.exceptions.Timeout:
         _emit_outcome("timeout")
         return (f"[advisor timed out after {timeout_s}s — proceed with "
-                f"the fast model's best judgment. (Is `glm serve` up on "
-                f"{a['base_url']}? If it is just slow, run /setup calibrate "
+                f"the fast model's best judgment. (Is the advisor server up on "
+                f"{a.get('base_url') or a.get('kind') or 'its configured backend'}? If it is just slow, run /setup calibrate "
                 f"to measure its real speed and derive a fitting timeout.)]")
     except Exception as e:
         _emit_outcome("unreachable")
         return (f"[advisor unreachable ({type(e).__name__}) — proceed without "
-                f"it. Check `glm serve` on {a['base_url']}. Detail: {e}]")
+                f"it. Check the advisor server at {a.get('base_url') or a.get('kind') or 'its configured backend'}. Detail: {e}]")
 
     dt = time.time() - t0
     if not answer:
         _emit_outcome("empty")
         return "[advisor returned an empty answer — proceed with fast model.]"
     _emit_outcome("answered")
-    return (f"{answer}\n\n---\n[advisor: {dt:.0f}s, "
+    return (f"{answer}\n\n---\n[advisor: {_advisor_label(a)}, {dt:.0f}s, "
             f"call {_session_call_count}/{cap}, reason={reason or 'n/a'}]")
 
 
@@ -540,8 +563,9 @@ definition = {
     "function": {
         "name": "consult_advisor",
         "description": (
-            "Escalate ONE hard, bounded sub-problem to the slow heavyweight "
-            "advisor model (GLM-5.2 744B). ~30-50x slower than you, so use it "
+            "Escalate ONE hard, bounded sub-problem to the advisor model "
+            "(the configured advisor; with none configured, a fresh consult of "
+            "your own model). It can be much slower than you, so use it "
             "SPARINGLY and only when depth is worth minutes: a decision you are "
             "genuinely stuck on, a gate you have already failed twice, or a "
             "high-consequence irreversible step. Pose a SPECIFIC question; pass "
