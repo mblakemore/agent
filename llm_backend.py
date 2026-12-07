@@ -442,6 +442,28 @@ class FakeBackend:
 # ── LlamacppBackend ────────────────────────────────────────────────────
 
 
+# Effort ladder used to find the nearest level a llama.cpp chat template supports.
+_REASONING_LADDER = ("minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def nearest_reasoning_level(effort: str, levels) -> str | None:
+    """Map an effort (``low``..``max``) to the nearest of ``levels`` on the ladder above;
+    on a tie the higher level wins. "none"/"off" and levels off the ladder are never picked.
+    ``None`` when ``effort`` is off the ladder or no level qualifies."""
+    if effort not in _REASONING_LADDER:
+        return None
+    want = _REASONING_LADDER.index(effort)
+    best = None
+    for lvl in levels or []:
+        if lvl not in _REASONING_LADDER:
+            continue
+        d = abs(_REASONING_LADDER.index(lvl) - want)
+        rank = (d, -_REASONING_LADDER.index(lvl))
+        if best is None or rank < best[0]:
+            best = (rank, lvl)
+    return best[1] if best else None
+
+
 class LlamacppBackend:
     """Concrete backend for llama.cpp / OpenAI-compatible HTTP servers.
 
@@ -469,6 +491,9 @@ class LlamacppBackend:
         # Setting ``"stream": false`` in the backend config forces non-streaming
         # POSTs and synthesizes a one-shot delta stream from the JSON body.
         self.stream_enabled = bool(cfg.get("stream", True))
+        # Reasoning effort (`effort`, `--effort`, `/effort`): sent as llama.cpp's
+        # `reasoning_effort` when the server's template supports it (reasoning_effort_for).
+        self.effort = str(cfg.get("effort") or "").strip().lower()
 
     def _auth_headers(self) -> dict:
         """Authorization header for API-keyed endpoints; empty dict otherwise."""
@@ -574,6 +599,60 @@ class LlamacppBackend:
         except (requests.RequestException, ValueError, KeyError):
             pass
         return {}
+
+    # ── Reasoning effort (llama.cpp `reasoning_effort`) ──
+
+    _caps_cache: dict | None = None
+    _caps_failed_at: float = 0.0
+    _CAPS_RETRY_S = 60.0
+
+    def reasoning_caps(self, timeout: int = 3) -> dict:
+        """``chat_template_caps`` from ``/props``, fetched once and cached on the backend.
+        A failed fetch returns ``{}`` and is not retried for a minute."""
+        if self._caps_cache is not None:
+            return self._caps_cache
+        if self._caps_failed_at and time.monotonic() - self._caps_failed_at < self._CAPS_RETRY_S:
+            return {}
+        caps = {}
+        try:
+            resp = requests.get(
+                f"{self.base_url}/props", headers=self._auth_headers(), timeout=timeout
+            )
+            if resp.status_code == 200:
+                caps = resp.json().get("chat_template_caps") or {}
+                if isinstance(caps, dict):
+                    self._caps_cache = caps
+                    return caps
+        except (requests.RequestException, ValueError, KeyError, AttributeError):
+            pass
+        self._caps_failed_at = time.monotonic()
+        return {}
+
+    def reasoning_effort_for(self, effort: str | None) -> str | None:
+        """The ``reasoning_effort`` to send for a role's ``effort``, or ``None`` to send nothing:
+        no effort set, the server does not report ``supports_reasoning_effort``, or ``/props``
+        failed. Otherwise the supported level nearest ``effort`` (ties go up)."""
+        effort = str(effort or "").strip().lower()
+        if not effort:
+            return None
+        caps = self.reasoning_caps()
+        if not caps.get("supports_reasoning_effort"):
+            return None
+        return nearest_reasoning_level(effort, caps.get("reasoning_effort_levels") or [])
+
+    def reasoning_extras(self, effort: str | None, *, thinking: bool, budget=None) -> dict:
+        """Top-level request keys for reasoning control on a thinking request: ``reasoning_effort``
+        (see reasoning_effort_for) and ``thinking_budget_tokens`` when ``budget`` is a
+        non-negative int. ``{}`` when thinking is off, so a no-thinking request is unchanged."""
+        if not thinking:
+            return {}
+        out = {}
+        level = self.reasoning_effort_for(effort)
+        if level:
+            out["reasoning_effort"] = level
+        if isinstance(budget, int) and not isinstance(budget, bool) and budget >= 0:
+            out["thinking_budget_tokens"] = budget
+        return out
 
     # ── Main-path: streaming chat ──
 

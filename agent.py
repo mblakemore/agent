@@ -5409,6 +5409,17 @@ class _Run:
                 _llama_gen = _config.get("llamacpp", {}).get("generation", {})
                 self.request_body.setdefault("repeat_penalty", _llama_gen.get("repeat_penalty", 1.1))
                 self.request_body.setdefault("repeat_last_n", _llama_gen.get("repeat_last_n", 256))
+                # Reasoning effort: the role's effort as llama.cpp `reasoning_effort`, mapped to
+                # the nearest level the chat template supports (/props, cached); nothing is sent
+                # when no effort is set, thinking is off, or the server does not report support.
+                if hasattr(_main_backend, "reasoning_extras"):
+                    try:
+                        self.request_body.update(_main_backend.reasoning_extras(
+                            _get_effort_for_role("main"),
+                            thinking=bool(_config["generation"].get("enable_thinking", False)),
+                            budget=_llama_gen.get("thinking_budget_tokens")))
+                    except Exception as _re:
+                        self.log.debug("reasoning_effort skipped: %s", _re)
 
             # T5.15 — apply stall-retry sampling override (set when a prior
             # turn stalled). The override is per-cycle, escalates on each

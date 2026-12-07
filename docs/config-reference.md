@@ -38,7 +38,7 @@ Preferred shape. Replaces the legacy `llm` / `summary` flat blocks (which still 
 | `api_key` | `""` | Bearer token sent as `Authorization: Bearer <key>`. Keep this file `chmod 600`. |
 | `stream` | `true` | Set `false` to use non-streaming completions (useful for debugging). |
 | `enabled` | `true` (main) / `true` (summary) | Set `false` to disable the summary backend entirely. |
-| `effort` | — | Reasoning effort for this role (`low`, `medium`, `high`, `xhigh`, `max`) on backends that take one. `/effort` writes it. |
+| `effort` | — | Reasoning effort for this role (`low`, `medium`, `high`, `xhigh`, `max`) on backends that take one. `/effort` writes it. On a `llamacpp` main backend it is sent as llama.cpp's `reasoning_effort` when `generation.enable_thinking` is on, mapped to the nearest level the server's chat template supports (see [`llamacpp`](#llamacpp)). |
 
 **Legacy `llm` and `summary` blocks.** `llm.base_url`, `llm.model`, `summary.base_url`, `summary.model`, `summary.enabled` and `summary.max_wait_on_save` (`10`: seconds the checkpoint waits for a running summary before saving without it) are still read and mapped onto `backends.main` and `backends.summary`. New configs should use `backends`.
 
@@ -63,7 +63,7 @@ Inference parameters forwarded to the LLM on every request. `--temperature`, `--
 | `min_p` | `0.0` | Min-P sampling (0 = disabled). |
 | `presence_penalty` | `0.0` | Penalise tokens already present in context. |
 | `seed` | `null` | Sampling seed for reproducible runs; `null` is the server's own default. Honoured by llama.cpp; a backend without a seed warns once and ignores it. |
-| `enable_thinking` | `false` | Whether the **main loop** may emit thinking. Default `false`: the design is no-thinking-in-main plus the opt-in [`think` tool](#think), so the model reasons hard only when it chooses to. Set `true` to let the main model think on every turn (bounded by `max_tokens`; the `think` tool stays available either way). On tasks a capable model handles, `true` is measurably slower (~2–6×) for no accuracy gain — reach for it on genuinely hard tasks, not as a default. Requires a thinking-capable model/server (e.g. Qwen3 with `llama-server --reasoning`). |
+| `enable_thinking` | `false` | Whether the **main loop** may emit thinking. Default `false`: the design is no-thinking-in-main plus the opt-in [`think` tool](#think), so the model reasons hard only when it chooses to. Set `true` to let the main model think on every turn (bounded by `max_tokens`; the `think` tool stays available either way). On tasks a capable model handles, `true` is measurably slower (~2–6×) for no accuracy gain — reach for it on genuinely hard tasks, not as a default. Requires a thinking-capable model/server (e.g. Qwen3 with `llama-server --reasoning`). With it on, a role `effort` reaches llama.cpp as `reasoning_effort` ([`llamacpp`](#llamacpp)). |
 
 ## `think`
 
@@ -432,6 +432,9 @@ Extension keys sent only when the main backend's `kind` is `"llamacpp"`. They ar
 | --- | --- | --- |
 | `generation.repeat_penalty` | `1.1` | Repetition penalty. Unpenalised repetition on a small model can turn into a degeneration loop that eats the streaming deadline. |
 | `generation.repeat_last_n` | `256` | How many recent tokens the penalty considers. |
+| `generation.thinking_budget_tokens` | unset | When `generation.enable_thinking` is on, sent as `thinking_budget_tokens`: llama-server caps the thinking span at this many tokens (`0` ends it at once). Unset, the server's own `--reasoning-budget` applies. |
+
+**Reasoning effort on llama.cpp.** When the main role has an `effort` (config, `--effort` or `/effort`) and `generation.enable_thinking` is `true`, each main-loop request carries a top-level `reasoning_effort`. The agent reads `GET /props` `chat_template_caps` once per backend and caches it: if the server does not report `supports_reasoning_effort` (older llama-server, or a template without effort levels), or `/props` fails (retried after a minute), nothing is sent. Otherwise the effort is mapped to the nearest of `reasoning_effort_levels` on the ladder `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, ties going up: with levels `low`, `high`, `xhigh` (Qwen4), `medium` sends `high` and `max` sends `xhigh`, so the server never 400s on a rejected level. With no effort set, or thinking off, the request is unchanged. Summary completions (thinking off) and the `think` tool (its own `depth` budget) send no effort.
 
 ## The monitors file
 
