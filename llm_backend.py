@@ -464,6 +464,35 @@ def nearest_reasoning_level(effort: str, levels) -> str | None:
     return best[1] if best else None
 
 
+def _empty_tool_args_to_object(body):
+    """A copy of a chat request in which every assistant tool call whose ``arguments`` is empty
+    or blank says ``"{}"``. A tool called with nothing to pass is recorded with an empty string
+    (see tool_args); hosted gateways accept that on replay, llama.cpp answers HTTP 500 "Failed to
+    parse tool call arguments as JSON" and the whole resumed history is refused. Returns ``body``
+    itself when nothing needs fixing."""
+    msgs = body.get("messages") if isinstance(body, dict) else None
+    if not isinstance(msgs, list):
+        return body
+    fixed = None
+    for i, m in enumerate(msgs):
+        calls = m.get("tool_calls") if isinstance(m, dict) else None
+        if not isinstance(calls, list):
+            continue
+        new_calls, changed = [], False
+        for tc in calls:
+            fn = tc.get("function") if isinstance(tc, dict) else None
+            args = fn.get("arguments") if isinstance(fn, dict) else None
+            if isinstance(fn, dict) and (args is None or (isinstance(args, str) and not args.strip())):
+                tc = {**tc, "function": {**fn, "arguments": "{}"}}
+                changed = True
+            new_calls.append(tc)
+        if changed:
+            if fixed is None:
+                fixed = list(msgs)
+            fixed[i] = {**m, "tool_calls": new_calls}
+    return body if fixed is None else {**body, "messages": fixed}
+
+
 class LlamacppBackend:
     """Concrete backend for llama.cpp / OpenAI-compatible HTTP servers.
 
@@ -674,6 +703,7 @@ class LlamacppBackend:
 
         Raises ``ContextOverflowError`` after 3 consecutive 500s.
         """
+        json = _empty_tool_args_to_object(json)
         if not self.stream_enabled:
             return self._nonstream_chat(log, json_body=json, timeout=timeout, **extra_kwargs)
 
