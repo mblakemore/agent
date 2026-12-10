@@ -20,13 +20,51 @@ def test_per_turn_lines_order_and_optional_parts():
     assert lines[9] == sp.TOOL_HINTS
     assert "5 consecutive turns" in lines[10]
     assert lines[11] == "again"
+    assert lines[12] == sp.NOTE_EXPLAINER and len(lines) == 13
 
 
 def test_per_turn_lines_minimal_and_no_guards():
     assert sp.per_turn_lines("t", "/w", model_guards=False) == [
-        "Current time (UTC, ISO8601): t", "Working directory: /w"]
+        "Current time (UTC, ISO8601): t", "Working directory: /w", sp.NOTE_EXPLAINER]
     # below the threshold no inertia nudge; an empty catalog adds nothing
-    assert len(sp.per_turn_lines("t", "/w", catalog_line="", skill_catalog="", read_only_turns=4)) == 2
+    assert len(sp.per_turn_lines("t", "/w", catalog_line="", skill_catalog="", read_only_turns=4)) == 3
+
+
+def test_the_runtime_note_explainer_is_static():
+    """It rides in the cached head: the same bytes on every request."""
+    assert sp.is_static(sp.NOTE_EXPLAINER)
+    static, dynamic = sp.split(sp.per_turn_lines("t", "/w"), caching=True)
+    assert sp.NOTE_EXPLAINER in static and sp.NOTE_EXPLAINER not in dynamic
+    assert sp.RUNTIME_NOTE_HEAD.startswith('[Runtime note — from the framework')
+    assert sp.NOTE_HEAD.startswith('[Runtime note — from the framework')
+
+
+def test_runtime_note_never_goes_inside_a_tool_result():
+    """A tool result's text is the tool's output; a note glued onto it was declined by the
+    model as an injected instruction (measured on an unattended run)."""
+    hist = [{"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "file text"}]
+    sent = list(hist)
+    sp.persist_runtime_note(hist, sent, ["DEADLINE"], turn=3)
+    assert hist[1]["content"] == "file text"
+    assert hist[2]["role"] == "user" and hist[2]["content"].startswith(sp.RUNTIME_NOTE_HEAD)
+    assert sent[-1] is hist[2]
+    msg = sp.append_turn_text(hist, None, "skill text")
+    assert hist[1]["content"] == "file text"
+    assert msg is hist[-1] and msg["role"] == "user"
+    # On the Anthropic wire the note is a text block in the same user turn, after the result.
+    import anthropic_wire
+    _system, wire, _tools = anthropic_wire.openai_to_anthropic(
+        [{"role": "user", "content": "go"},
+         {"role": "assistant", "content": "", "tool_calls": [
+             {"id": "c1", "type": "function", "function": {"name": "t", "arguments": "{}"}}]},
+         {"role": "tool", "tool_call_id": "c1", "content": "file text"},
+         {"role": "user", "content": sp.RUNTIME_NOTE_HEAD + "\nDEADLINE"}], None)
+    last = wire[-1]
+    assert last["role"] == "user"
+    assert [b["type"] for b in last["content"]] == ["tool_result", "text"]
+    assert "file text" not in last["content"][1]["text"]
+
 
 
 def test_split_keeps_only_run_stable_lines_in_the_head():

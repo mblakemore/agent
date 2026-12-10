@@ -457,7 +457,9 @@ def _classify_auto_result(result, error_kind=None, last_exit=None):
 # change. The patterns are the shapes such refusals take in practice: missing/invalid secrets,
 # authorization, permissions, quotas, and blocked egress. Kept generic on purpose.
 _REFUSAL_PATTERNS = re.compile(
-    r"\bREFUSED\b|\bnot granted\b|\bcapabilit(?:y|ies) (?:not )?granted\b"
+    # REFUSED in capitals is a tool's own verdict; "refused" in prose or code ("an already-active
+    # member is refused") is not, and the flag below makes every other alternative case-blind.
+    r"(?-i:\bREFUSED\b)|\bnot granted\b|\bcapabilit(?:y|ies) (?:not )?granted\b"
     r"|(?:api[_ -]?key|secret|token|credentials?)\s+(?:is\s+|was\s+|are\s+)?"
     r"(?:not\s+(?:set|configured|provided|found|in (?:the )?environment)|missing|required|invalid|expired|rejected|unset|empty)"
     r"|\bno (?:valid )?(?:api[_ -]?key|credentials?|token)s?\b"
@@ -475,29 +477,107 @@ _REFUSAL_PATTERNS = re.compile(
 # tools are never classified.
 _REFUSAL_TEXT_TOOLS = frozenset({"web_fetch"})
 _LAST_REFUSAL = None     # {"tool", "cmd", "exit", "head", "turn"} — read by _synthesize_result
+# A failing command reports why at the END of its output; whatever it printed before that is
+# data (a file it cat'ed, a diff, a log). Only this many trailing lines are read for a refusal.
+_REFUSAL_TAIL_LINES = 12
+# Commands that only read or search. A non-zero exit from one of them is about the data (grep
+# found nothing, diff found a difference, a path was missing), and what they print is the data
+# itself, so a pipeline made only of these is never a capability refusal. Measured on one
+# review run: `git diff … | head; grep -n …` exited 1 (no match) while the diff contained
+# "is refused", and `cat refusal.ts` printed `status: 429`; both stopped the session.
+_REFUSAL_READERS = frozenset({
+    "cat", "head", "tail", "sed", "grep", "egrep", "fgrep", "rg", "ag", "ls", "find", "wc",
+    "awk", "sort", "uniq", "cut", "tr", "nl", "less", "more", "jq", "yq", "diff", "cmp", "file",
+    "stat", "echo", "printf", "cd", "pwd", "true", "false", "test", "[", "column",
+    "realpath", "dirname", "basename", "du", "df", "tree", "xxd", "od", "hexdump", "strings",
+    "sha256sum", "md5sum", "readlink", "which", "type", "comm", "join", "paste", "fold", "fmt",
+    "rev", "tac", "zcat", "bat", "export", "set",
+})
+_REFUSAL_GIT_READERS = frozenset({
+    "diff", "show", "log", "grep", "status", "blame", "ls-files", "ls-tree", "cat-file",
+    "rev-parse", "rev-list", "branch", "tag", "describe", "merge-base", "shortlog", "reflog",
+    "name-rev", "config", "remote", "worktree", "for-each-ref", "whatchanged", "range-diff",
+})
+_SHELL_SPLIT = re.compile(r"\|\||&&|[|;&\n]")
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\S*$")
 
 
-def _classify_tool_refusal(func_name, result_str):
+def _only_reads(command):
+    """True when every simple command in `command` only reads or searches (see
+    _REFUSAL_READERS). Conservative: a construct this does not understand (a command
+    substitution, a subshell, a redirect into a file, `sed -i`) makes it False."""
+    if not isinstance(command, str) or not command.strip():
+        return False
+    if "$(" in command or "`" in command or "<(" in command:
+        return False
+    # `2>&1`, `>/dev/null` and `2>/dev/null` change nothing; any other redirect writes a file.
+    command = re.sub(r"\d*>&\d+|\d*>>?\s*/dev/null\b", " ", command)
+    if ">" in command:
+        return False
+    for seg in _SHELL_SPLIT.split(command):
+        words = seg.strip().split()
+        while words and _ASSIGNMENT.match(words[0]):
+            words = words[1:]
+        if not words:
+            continue
+        cmd = words[0].rsplit("/", 1)[-1]
+        if cmd in ("(", "{", "}", ")", "do", "done", "then", "fi", "else"):
+            return False
+        if cmd == "git":
+            # `git -C <dir> diff`: skip the -C/-c argument
+            rest = words[1:]
+            while len(rest) >= 2 and rest[0] in ("-C", "-c"):
+                rest = rest[2:]
+            sub = next((w for w in rest if not w.startswith("-")), None)
+            if sub not in _REFUSAL_GIT_READERS:
+                return False
+            continue
+        if cmd == "find" and any(w in ("-exec", "-execdir", "-delete", "-ok", "-fprint") for w in words[1:]):
+            return False
+        if cmd == "sed" and any(w == "-i" or w.startswith("-i") or w == "--in-place" for w in words[1:]):
+            return False
+        if cmd not in _REFUSAL_READERS:
+            return False
+    return True
+
+
+def _classify_tool_refusal(func_name, result_str, command=None):
     """F9, pure: (exit_code_or_None, head_line) if this tool result is a CAPABILITY refusal,
-    else None. exec_command results carry `exit=N` in their header and must be non-zero;
-    network tools are classified on text; everything else is never a refusal."""
+    else None. exec_command results carry `exit=N` in their header and must be non-zero, the
+    command must do more than read (`command`, when known), and the refusal must be in the
+    last lines of the output, where a failing command says why; network tools are classified
+    on text; everything else is never a refusal."""
     if not result_str:
         return None
-    text = str(result_str)[:4000]
+    text = str(result_str)[:4000] if func_name != "exec_command" else str(result_str)
     if func_name == "exec_command":
+        if command is not None and _only_reads(command):
+            return None
         m = re.search(r"\bexit=(-?\d+)", text[:300])
         code = int(m.group(1)) if m else None
+        lines = [ln.strip() for ln in text.splitlines()
+                 if ln.strip() and not ln.strip().startswith("[session:")]
+        tail = lines[-_REFUSAL_TAIL_LINES:]
         if code == 0 or code is None:
             # The session exit is the status of the LAST command in the line. Models habitually
             # append `; echo "EXIT_CODE=$?"` — which makes the shell exit 0 and prints the real
             # status one line down. Measured live: a refusal with exit 2 went unclassified for
-            # exactly this reason. Read the echoed status when the session's is 0.
+            # exactly this reason. Read the echoed status when the session's is 0 — only from
+            # the last two lines, and only when the command echoes `$?` at all: `status: 429`
+            # inside a file the command printed is not an exit status (measured: it was read
+            # as one and stopped a review).
+            if command is not None and "$?" not in command:
+                return None
             echoed = re.findall(r"\b(?:EXIT_CODE|EXIT|exit code|exit status|rc|status)\s*[=:]\s*(\d+)\b",
-                                text, re.I)
+                                "\n".join(tail[-2:]), re.I)
             if echoed and int(echoed[-1]) != 0:
                 code = int(echoed[-1])
             else:
                 return None
+        hit = next((ln for ln in reversed(tail) if _REFUSAL_PATTERNS.search(ln)), None)
+        if hit is None:
+            return None
+        return code, hit[:200]
     elif func_name in _REFUSAL_TEXT_TOOLS:
         code = None
     else:
@@ -4320,6 +4400,9 @@ class _Run:
         self._refusal_tool = None
         self._refusal_hard = False
         self._refusal_hard_turns = 0
+        # The F9 notice waits here until the turn's tool results are all in, then goes in as
+        # the framework's own user-turn note (see _dispatch), not inside the tool result.
+        self._refusal_note = None
         if self._DEADLINE_S > 0 and self._GRIND_ELAPSED_S <= 0:
             # a stuck run should escalate while there is still time to act on advice
             self._GRIND_ELAPSED_S = 0.5 * self._DEADLINE_S
@@ -6557,6 +6640,13 @@ class _Run:
                         break
                     if r is not None:
                         return r
+            if self._refusal_note and not _has_pending_tool_calls(self.conversation_history):
+                # F9: the notice is the framework speaking, so it is a user-turn note of its
+                # own after the batch's results. Appended to the refusing tool result, a model
+                # that guards against injected instructions declined it as tool output.
+                self.conversation_history.append(
+                    {"role": "user", "content": _RUNTIME_NOTE_HEAD + "\n" + self._refusal_note})
+                self._refusal_note = None
         except CancelledError:
             _emit("on_cancelled", "tool_execution")
             self.log.info(
@@ -7123,7 +7213,9 @@ class _Run:
         # it needs. Say so ONCE, inside the result the model is about to read, and
         # start the clock; the turn-top stop is what makes the window bounded.
         if self._REFUSAL_MAX_TURNS > 0:
-            _rf = _classify_tool_refusal(self.func_name, self.result_str)
+            _rf = _classify_tool_refusal(
+                self.func_name, self.result_str,
+                command=(self.func_args.get("command") if isinstance(self.func_args, dict) else None))
             if _rf is not None:
                 _rf_code, _rf_head = _rf
                 _rf_cmd = (str(self.func_args.get("command") or "")[:120]
@@ -7139,8 +7231,8 @@ class _Run:
                           f"[Capability refusal: {self.func_name} exit={_rf_code} — blocked result "
                           f"due within {self._REFUSAL_MAX_TURNS} turn(s)]")
                     telemetry.record_patch_event("capability_refusal", kind=self.func_name)
-                    self.result_str += "\n\n" + _refusal_notice(self.func_name, _rf_cmd, _rf_code,
-                                                              _rf_head, self._REFUSAL_MAX_TURNS)
+                    self._refusal_note = _refusal_notice(self.func_name, _rf_cmd, _rf_code,
+                                                         _rf_head, self._REFUSAL_MAX_TURNS)
                 else:
                     self.log.warning("capability refusal AGAIN at turn %d: %s %s exit=%s",
                                 self.turn, self.func_name, _rf_cmd, _rf_code)

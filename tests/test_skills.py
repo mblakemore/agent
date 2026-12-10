@@ -517,12 +517,15 @@ def test_always_judges_a_later_message_on_a_thread_and_applies_it_at_a_boundary(
     assert agent._skills_at_boundary(history, None, 0, log) == ""
     assert skills.LOADED == ["release"] and history[-1]["role"] == "user"
     assert history[-1]["content"].startswith("[skill: release (") and history[-1]["_skills"] == ["release"]
-    # ... and one appended to a tool result is still found by the sync
+    # ... and after a tool result it is a user turn of its own (text inside a tool result is
+    # the tool's output, not instructions), still found by the sync
     hist2 = [{"role": "tool", "name": "read_file", "content": "contents"}]
     skills.reset_session()
     skills.request_load("zoom", by="command")
     agent._skills_at_boundary(hist2, None, 0, log)
-    assert hist2[0]["content"].startswith("contents\n\n[skill: zoom (") and hist2[0]["_skills"] == ["zoom"]
+    assert hist2[0]["content"] == "contents"
+    assert hist2[1]["role"] == "user" and hist2[1]["content"].startswith("[skill: zoom (")
+    assert hist2[1]["_skills"] == ["zoom"]
     assert skills.sync_loaded(hist2, 0) == [] and skills.LOADED == ["zoom"]
     assert summarize.compress_repeated_tool_results(
         hist2 * 4, "read_file", log, local_only=True) == []

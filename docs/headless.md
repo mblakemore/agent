@@ -98,12 +98,25 @@ resets the window.
 ## Capability refusals end the run, bounded
 
 A tool that exits non-zero saying the run was not granted something (a missing key, blocked
-egress, a permission, a quota) gets a one-time notice appended to its own result: do not build a
-substitute, `blocked` is the required exit. If the run is still calling tools
-`cycle.refusal_max_turns` turns later (default 5, `refusal_max_turns` in a job file, 0 = off),
-tool calls are refused and the final result is forced; a missing result block becomes a
-synthesized `blocked` record naming the tool and its exit code. Headless runs only; files the run
-merely read are never classified as refusals.
+egress, a permission, a quota) gets a one-time notice: do not build a substitute, `blocked` is the
+required exit. The notice is a runtime note of its own (a user-turn message headed `[Runtime note —
+from the framework …]`) right after the tool results, not text appended to the result: a model
+that guards against prompt injection declines instructions it finds inside tool output. If the run
+is still calling tools `cycle.refusal_max_turns` turns later (default 5, `refusal_max_turns` in a
+job file, 0 = off), tool calls are refused and the final result is forced; a missing result block
+becomes a synthesized `blocked` record naming the tool and its exit code. Headless runs only.
+
+What counts as a refusal is narrow on purpose, because the words also appear in ordinary data (a
+codebase about quotas is full of "refused" and "429"):
+
+- files the run merely read (`read_file`, `search_files`) are never classified;
+- an `exec_command` whose every command only reads or searches (`cat`, `sed -n`, `grep`, `rg`,
+  `head`, `git diff`/`log`/`show`, …, with no redirect into a file) is never classified: a
+  non-zero exit there is about the data (grep found nothing), and what it printed is the data;
+- otherwise the exit must be non-zero and the refusal must be in the last 12 lines of the output,
+  where a failing command says why; `REFUSED` counts only in capitals;
+- an exit status echoed by the command (`; echo "EXIT_CODE=$?"`) is read only when the command
+  echoes `$?` and only from the last two lines.
 
 ## Memory ceiling
 

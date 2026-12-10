@@ -65,6 +65,63 @@ class TestClassifier:
         assert _classify_tool_refusal("web_fetch", "<html>ok</html>") is None
 
 
+class TestReadsAreNotRefusals:
+    """Measured on an unattended review run: three sessions were force-stopped because the
+    files they READ (a codebase about quotas) contained "refused" and "status: 429"."""
+
+    def test_grep_without_a_match_under_a_diff_that_says_refused(self):
+        cmd = ('cd /w && git diff 7d5f765f a089372c -- src/@types/ledger.d.ts | head -250; '
+               'grep -n "class LedgerHealth" -A45 app/ledger.py')
+        out = ("[session: s1] exit=1\n+  /** Attach only: an already-active member is refused "
+               "(member_already_attached), never re-capped. */\n+}")
+        assert _classify_tool_refusal("exec_command", out, command=cmd) is None
+
+    def test_cat_of_a_file_that_mentions_a_status(self):
+        cmd = "cd /w/src; cat utils/refusal.ts utils/refusalCopy.ts; git diff 7d5f765f HEAD -- utils/x.ts"
+        out = ("[session: s1] exit=0\nif (res.status === 429) {\n  status: 429,\n"
+               "  /** ISO time the refused allowance resets, when the server said. */\n}")
+        assert _classify_tool_refusal("exec_command", out, command=cmd) is None
+
+    def test_echoed_status_needs_the_command_to_echo_it(self):
+        out = "[session: s1] exit=0\nREFUSED by policy\nrc = 2"
+        assert _classify_tool_refusal("exec_command", out, command="python3 fetch.py") is None
+        assert _classify_tool_refusal("exec_command", out, command='python3 fetch.py; echo "rc = $?"') == \
+            (2, "REFUSED by policy")
+
+    def test_an_echoed_status_far_from_the_end_is_data(self):
+        out = "[session: s1] exit=0\nREFUSED by policy\nEXIT_CODE=2\n" + "\n".join(f"line {i}" for i in range(5))
+        assert _classify_tool_refusal("exec_command", out) is None
+
+    def test_lowercase_refused_in_prose_is_not_a_verdict(self):
+        out = "[session: s1] exit=1\nAssertionError: assert d.decision.refused"
+        assert _classify_tool_refusal("exec_command", out, command="python3 -m pytest -q") is None
+
+    def test_the_refusal_must_be_near_the_end(self):
+        out = ("[session: s1] exit=1\nnote: the API key is missing in this doc\n"
+               + "\n".join(f"build step {i}" for i in range(40)) + "\nerror: type mismatch")
+        assert _classify_tool_refusal("exec_command", out, command="make") is None
+
+    def test_a_real_refusal_after_a_read_still_counts(self):
+        cmd = "cat config.yml; node scrape.js --url u"
+        assert _classify_tool_refusal("exec_command", _REFUSAL, command=cmd) is not None
+
+    @pytest.mark.parametrize("cmd", [
+        "cd /w && git diff a b | head; grep -n x f",
+        "git -C /w log --oneline | wc -l",
+        "sed -n 1,40p a.py 2>&1; rg -n foo src",
+        "X=1 grep foo bar.txt >/dev/null 2>&1",
+    ])
+    def test_reads(self, cmd):
+        assert _agent._only_reads(cmd)
+
+    @pytest.mark.parametrize("cmd", [
+        "curl -s https://x", "cat a > b", "sed -i s/a/b/ f", "git push", "f=$(cat x); curl $f",
+        "find . -name x -delete", "npm install", "",
+    ])
+    def test_not_only_reads(self, cmd):
+        assert not _agent._only_reads(cmd)
+
+
 class TestSynthesizedRecord:
     def test_no_refusal_synthesizes_failed(self, monkeypatch):
         monkeypatch.setattr(_agent, "_LAST_REFUSAL", None)
@@ -127,9 +184,15 @@ class TestBoundedStop:
              patch.dict("agent.MAP_FN", {"exec_command": lambda **kw: _REFUSAL}):
             rc = run_agent_single(history, {"text": "", "up_to": 0}, [], MagicMock())
         tools = _tool_msgs(history)
-        notices = [m for m in tools if "[CAPABILITY REFUSAL]" in m["content"]]
+        notices = [m for m in history if "[CAPABILITY REFUSAL]" in str(m.get("content"))]
         refused = [m for m in tools if m["content"].startswith("REFUSED:")]
-        assert len(notices) == 1, "one notice, in the refusing result, not a nag"
+        assert len(notices) == 1, "one notice, not a nag"
+        # The framework's own user-turn note, right after the refusing result: inside the
+        # tool result it read as an injected instruction and was declined (measured).
+        assert notices[0]["role"] == "user"
+        assert notices[0]["content"].startswith(_agent._RUNTIME_NOTE_HEAD)
+        assert history[history.index(notices[0]) - 1]["role"] == "tool"
+        assert not any("[CAPABILITY REFUSAL]" in m["content"] for m in tools)
         assert "scrape.js" in notices[0]["content"] and "exited 2" in notices[0]["content"]
         assert refused, "past the window, tool calls are refused"
         assert all("blocked" in m["content"] for m in refused)
