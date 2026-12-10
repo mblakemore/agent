@@ -359,6 +359,46 @@ _EXIT_ONLY_RE = re.compile(r'^\[session:[^\]]+\]\s+exit=0\s*$')
 # session even as older messages are compressed away.
 _PINNED_RE = re.compile(r"<pinned>(.*?)</pinned>", re.DOTALL)
 _pinned_instructions = ""  # set once from the initial prompt
+# context.keep_task: the session's first instruction (the prompt as typed; the files it
+# attached already lead the window) rides in the lead of a trimmed window, verbatim. Measured
+# on a headless review: the first message was summarized away within minutes and the run then
+# skipped steps the prompt required. Stored in summary_state["task"] so -c keeps it.
+_kept_task = ""
+_KEPT_TASK_HEAD = "THE TASK (the first message of this session, kept verbatim while older turns are summarized):"
+_KEPT_TASK_MAX_CHARS = 8000
+
+
+def _keep_task_enabled(auto):
+    """context.keep_task: true / false, or "auto" (the default): on for -a runs, where the
+    first prompt is the task; off interactively, where a conversation moves on from it."""
+    v = (_config.get("context") or {}).get("keep_task", "auto")
+    if isinstance(v, str) and v.strip().lower() == "auto":
+        return bool(auto)
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on")
+    return bool(v)
+
+
+def _task_text(prompt):
+    """The first prompt as kept in the lead: pinned blocks out (they have their own section),
+    capped at _KEPT_TASK_MAX_CHARS."""
+    if not isinstance(prompt, str):
+        return ""
+    text = _PINNED_RE.sub("", prompt).strip()
+    if len(text) > _KEPT_TASK_MAX_CHARS:
+        text = text[:_KEPT_TASK_MAX_CHARS].rstrip() + "\n[... the rest of the first message is not kept here]"
+    return text
+
+
+def _lead_extra():
+    """What a trimmed window's lead carries besides the files and the summary: the kept task
+    and the pinned instructions. Byte-stable for a run (both are set once)."""
+    parts = []
+    if _kept_task:
+        parts.append(f"{_KEPT_TASK_HEAD}\n{_kept_task}")
+    if _pinned_instructions:
+        parts.append(f"PINNED INSTRUCTIONS (always follow these):\n{_pinned_instructions}")
+    return "\n\n".join(parts)
 
 # WS1 (wave 2): active PhaseEngine for this session, or None (inert — no
 # behavior change without cycle.profile/cycle.phases config). Module-level
@@ -2636,8 +2676,9 @@ def _build_context_footnote(summary_text, initial_files, volatile=None):
         "(e.g. cat > file.json << 'EOF'\\n...\\nEOF). "
         "Do NOT use the file tool with action='write' for JSON content."
     )
-    if _pinned_instructions:
-        parts.append(f"PINNED INSTRUCTIONS (always follow these):\n{_pinned_instructions}")
+    _extra = _lead_extra()
+    if _extra:
+        parts.append(_extra)
     # CICD phase checkpoint — injected here so it survives summary compression
     if volatile:
         phase_line = _cicd.checkpoint_text()
@@ -2724,6 +2765,7 @@ if _FIRST_LOAD:
     _cw.configure(max_context_messages=_config["context"]["max_context_messages"], tool_list=tools,
                   footnote=_build_context_footnote, condense_summary=_summ.condense_summary,
                   prompt_caching=_prompt_caching_backend, summary_ahead_frac=_summ.summary_ahead_frac,
+                  lead_extra=lambda: _lead_extra(),
                   collapse_frac=_cache_collapse_frac, cache_alive_s=_cache_alive_s,
                   last_request_at=_last_request_at)
 
@@ -3572,6 +3614,7 @@ class _Session:
     def _resume(self):
         """Continue mode: the checkpoint, the lead files, a held summary; then the task seed.
         Ends the session after the resumed run in auto mode."""
+        global _kept_task
         # ── Continue mode: resume from checkpoint ──
         self.start_turn = 0
         if self.continue_mode:
@@ -3579,6 +3622,7 @@ class _Session:
             if cp:
                 self.conversation_history, self.summary_state, self.start_turn, self.initial_files, _clean_exit = cp
                 _CKPT_TURN["turn"] = self.start_turn
+                _kept_task = str(self.summary_state.get("task") or "")   # context.keep_task, across -c
                 self.log.info("CONTINUE: resuming from checkpoint (turn %d, %d messages, clean_exit=%s)",
                          self.start_turn, len(self.conversation_history), _clean_exit)
                 if _RESTART["resumed"]:
@@ -3753,7 +3797,7 @@ class _Session:
 
     def _first_prompt(self):
         """The initial prompt's turn; in auto mode the whole run, the result file and the exit."""
-        global _pinned_instructions
+        global _pinned_instructions, _kept_task
         if self.initial_prompt and not (self.continue_mode and self.start_turn > 0):
             _emit("on_user_message", self.initial_prompt)
             try:
@@ -3772,6 +3816,18 @@ class _Session:
             if pinned:
                 _pinned_instructions = pinned
                 self.log.info("Pinned instructions extracted (%d chars)", len(pinned))
+                # The blocks left the message; until a trimmed window's lead carries them they
+                # must be in it, or the model does not see them before the first eviction.
+                self.expanded = (f"{self.expanded}\n\nPINNED INSTRUCTIONS (always follow these):\n{pinned}"
+                                 if isinstance(self.expanded, str) else self.expanded)
+            if _keep_task_enabled(self.auto):
+                _kept_task = _task_text(self.initial_prompt)
+                self.summary_state["task"] = _kept_task
+                if _kept_task:
+                    self.log.info("context.keep_task: the first message (%d chars) leads every trimmed window",
+                                  len(_kept_task))
+            else:
+                _kept_task = ""
 
             # Bootstrap-template check (T3.9): create empty placeholders for files the
             # agent's AGENT.md/CLAUDE.md references but which don't exist on disk, when

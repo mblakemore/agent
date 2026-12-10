@@ -37,6 +37,9 @@ DEPS = {
     "collapse_frac": lambda: 0.0,
     "cache_alive_s": lambda: None,
     "last_request_at": lambda: 0.0,
+    # Text the lead carries besides the files and the summary (agent.py: the kept task and
+    # the pinned instructions). Byte-stable within a run.
+    "lead_extra": lambda: "",
 }
 
 
@@ -126,9 +129,12 @@ def context_budget(ctx_size, max_tokens):
 
 def build_initial_files_msg(initial_files):
     """The lead message of a trimmed window when there is no summary yet: the identity
-    file(s) the run started with (@AGENT.md / @CLAUDE.md). Byte-stable between calls —
-    it heads the request, so any per-turn text here would re-bill the whole history."""
-    return {"role": "user", "content": initial_files + TRIMMED_LEAD}
+    file(s) the run started with (@AGENT.md / @CLAUDE.md) and the lead extra (the kept task,
+    pinned instructions). Byte-stable between calls — it heads the request, so any per-turn
+    text here would re-bill the whole history."""
+    extra = DEPS["lead_extra"]()
+    body = "\n\n".join(p for p in ((initial_files or ""), extra) if p)
+    return {"role": "user", "content": body + TRIMMED_LEAD}
 
 
 def collapse_due(gap_s, alive_s, frac, window_tokens, budget):
@@ -222,7 +228,7 @@ def lead_tokens(summary_state, initial_files):
     """The tokens of the lead message a trimmed window would carry right now."""
     if summary_state.get("text"):
         return estimate_tokens(DEPS["footnote"](summary_state["text"], initial_files))
-    if initial_files:
+    if initial_files or DEPS["lead_extra"]():
         return estimate_tokens(build_initial_files_msg(initial_files))
     return 0
 
@@ -299,7 +305,7 @@ def build_context(conversation_history, summary_state, initial_files, ctx_size, 
             context_msg = DEPS["footnote"](summary_state["text"], initial_files)
             context_tokens = estimate_tokens(context_msg)
             log.info("Condensed summary, context now %d tokens", context_tokens)
-    elif initial_files:
+    elif initial_files or DEPS["lead_extra"]():
         # No summary yet (or none ever, on a backend whose window evicts in chunks):
         # the identity file still leads any window that no longer starts at message 0.
         # Measured before this: the first eviction dropped CLAUDE.md six minutes into a

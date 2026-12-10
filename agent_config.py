@@ -109,6 +109,8 @@ DEFAULTS = {
         "summary_threshold": 5,
         "summary_max_chars": 3000,
         "max_context_messages": 30,
+        # The first prompt rides in the lead of a trimmed window: "auto" = in -a runs.
+        "keep_task": "auto",
         "ctx_size": 114688,   # _DEFAULT_CTX_SIZE
         "max_tokens": 16384,
         # Prompt-caching backends only (aicommons). When the next request follows an
