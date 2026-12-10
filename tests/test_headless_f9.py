@@ -110,6 +110,8 @@ class TestReadsAreNotRefusals:
         "git -C /w log --oneline | wc -l",
         "sed -n 1,40p a.py 2>&1; rg -n foo src",
         "X=1 grep foo bar.txt >/dev/null 2>&1",
+        'grep -n "check4\\|#4\\|Check 4" r.md | head; grep -E \'^E  |passed\' log',
+        "grep -n 'a > b; c' f",
     ])
     def test_reads(self, cmd):
         assert _agent._only_reads(cmd)

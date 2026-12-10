@@ -81,6 +81,15 @@ def _fresh_cache_lifetimes(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _no_lead_extra(monkeypatch):
+    """The kept task and pinned instructions are process globals set by a session's first
+    prompt; they lead every trimmed window, so one test's prompt must not reach another's."""
+    import agent as _agent
+    monkeypatch.setattr(_agent, "_kept_task", "")
+    monkeypatch.setattr(_agent, "_pinned_instructions", "")
+
+
+@pytest.fixture(autouse=True)
 def _no_remembered_probes():
     """Roles on one server share a boot probe for two minutes; a test's backend must
     not inherit another test's answer for the same URL and key. Also leaves the boot

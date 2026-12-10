@@ -580,6 +580,9 @@ def _only_reads(command):
         return False
     if "$(" in command or "`" in command or "<(" in command:
         return False
+    # Quoted text is an argument (a grep pattern such as "a\\|b" or "x > y"), never a pipe,
+    # a separator or a redirect.
+    command = re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", " Q ", command)
     # `2>&1`, `>/dev/null` and `2>/dev/null` change nothing; any other redirect writes a file.
     command = re.sub(r"\d*>&\d+|\d*>>?\s*/dev/null\b", " ", command)
     if ">" in command:
@@ -6845,7 +6848,7 @@ class _Run:
                         break
                     if r is not None:
                         return r
-            if self._refusal_note and not _has_pending_tool_calls(self.conversation_history):
+            if getattr(self, "_refusal_note", None) and not _has_pending_tool_calls(self.conversation_history):
                 # F9: the notice is the framework speaking, so it is a user-turn note of its
                 # own after the batch's results. Appended to the refusing tool result, a model
                 # that guards against injected instructions declined it as tool output.
