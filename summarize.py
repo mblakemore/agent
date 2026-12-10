@@ -225,8 +225,13 @@ def build_summary_prompt(old_summary, new_messages):
     """Build the summary prompt from old summary + new messages."""
     transcript = format_for_summary(new_messages)
 
+    # The budget is the one condense_summary enforces, in the same unit. It used to say "under
+    # 400 words" against a 3,000-character limit; summaries of path-heavy work ran 3,200-3,600
+    # characters, so 85 of 118 summaries on one run needed a second (condense) call and 49 of
+    # those were still cut, losing the NEXT section at the end.
+    _budget = max(400, int(SUMMARY_MAX_CHARS * 0.8))
     structure_instruction = (
-        "Write a CONCISE summary (under 400 words) with these sections:\n"
+        f"Write a CONCISE summary of at most {_budget} characters with these sections:\n"
         "GOAL: One line — the objective.\n"
         "DONE: Bullet list of completed actions with file paths. Critical — prevents re-doing work.\n"
         "FAILED: Approaches that failed and why (one line each).\n"
