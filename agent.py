@@ -2693,6 +2693,23 @@ _lead_tokens, _collapse_edge, _log_lead = _cw.lead_tokens, _cw.collapse_edge, _c
 _build_context = _cw.build_context
 
 
+def _caching_message_cap(configured, ctx_size):
+    """The message cap for a prompt-caching backend whose window was detected, or None to keep
+    the configured one. The default cap (30 messages) is sized for small local windows: on a
+    200k-token window it evicted every ~7 turns at 10-20% of the token budget (measured on a
+    review run: 118 eviction misses, each re-writing the lead identity files and the window
+    behind them, each with a summary call). Only the shipped default is scaled, like /setup
+    calibrate does (~1 message per 480 tokens, 30..500); a value set in config is kept."""
+    default = _cfg.DEFAULTS["context"]["max_context_messages"]
+    try:
+        if int(configured) != int(default) or not ctx_size:
+            return None
+    except (TypeError, ValueError):
+        return None
+    cap = max(int(default), min(500, int(ctx_size) // 480))
+    return cap if cap > int(default) else None
+
+
 def _cache_alive_s():
     """The proven cache lifetime of the current backend, for the window builder."""
     alive, _ = _cache_lifetime_estimate(_cache_lifetimes(), _cache_lifetime_key())
@@ -3393,6 +3410,12 @@ class _Session:
             _config["context"]["ctx_size"] = self.ctx_size
             self.log.info("AI Commons context: model window capped to %d tokens, using ctx_size=%d",
                      detected, self.ctx_size)
+            _cap = _caching_message_cap(_config["context"].get("max_context_messages"), self.ctx_size)
+            if _cap is not None:
+                _cw.MAX_CONTEXT_MESSAGES = _cap
+                _config["context"]["max_context_messages"] = _cap
+                self.log.info("context.max_context_messages=%d for a %d-token window (~1 per 480 tokens; "
+                              "the default 30 evicted at a fraction of the token budget)", _cap, self.ctx_size)
         elif detected:
             self.ctx_size = min(int(detected * 0.85), _CTX_HARD_CAP, _CTX_CONFIG_CAP)
             _config["context"]["ctx_size"] = self.ctx_size
