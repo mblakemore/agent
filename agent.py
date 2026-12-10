@@ -247,6 +247,19 @@ def _drain_monitor_injections(conversation_history, framing=None):
     return True
 
 
+def _add_user_turn(conversation_history, text):
+    """A new user message on a resumed history: merged into the last message when that is
+    already a user turn (an interrupted session can end on one), so roles still alternate."""
+    last = conversation_history[-1] if conversation_history else None
+    if last is not None and last.get("role") == "user" and isinstance(last.get("content"), str):
+        last["content"] = (last["content"] + "\n\n" + text) if last["content"] else text
+        last.pop("_tokens", None)
+        return last
+    msg = {"role": "user", "content": text}
+    conversation_history.append(msg)
+    return msg
+
+
 def _live_background_work():
     """[(id, description)] of background subagents and exec sessions still running."""
     try:
@@ -3611,6 +3624,42 @@ class _Session:
                             self.summary_detail)
                 _emit("on_summarizer_status", "unhealthy", self.summary_detail)
 
+    def _finish_auto_result(self):
+        """-a: classify the terminal value for the supervisor (main() emits and exits with it)
+        and write the result file. Classified BEFORE the result file is written so the exit
+        rides inside the JSON (F2). Shared by a fresh run and a -c resume."""
+        _code, _detail = _classify_auto_result(self.result, _LAST_ERROR_KIND, _LAST_EXIT)
+        if _code == EXIT_OK and not _last_assistant_text(self.conversation_history):
+            # review finding 3: a run that produced NO assistant output is not 'completed'
+            _code, _detail = EXIT_ERROR, "run produced no assistant output"
+        _info = _set_exit(_code, _detail)
+        if self.result_file:
+            _obj, _synth = _write_result_file(self.result_file, self.conversation_history, exit_info=_info)
+            if _synth:
+                # F2: no valid result block — the caller still gets valid JSON; the exit code
+                # says the contract was not met unless a harder stop already owns the code.
+                self.log.warning("result contract: synthesized failed record written to %s", self.result_file)
+                if _info["code"] == EXIT_OK:
+                    _info = _set_exit(EXIT_CONTRACT, "no valid result block emitted; failed record synthesized")
+                    _obj["exit"] = dict(_info)
+                    with open(self.result_file, "w", encoding="utf-8") as f:
+                        json.dump(_obj, f, indent=1, ensure_ascii=False)
+                        f.write("\n")
+
+    def _continue_message(self):
+        """The prompt given with -c, @refs expanded, or "" when there is none; _END when its
+        file references cannot be read (said, as on a fresh start)."""
+        if not (isinstance(self.initial_prompt, str) and self.initial_prompt.strip()):
+            return ""
+        try:
+            expanded, _files, err = _expand_file_refs(self.initial_prompt)
+        except Exception as e:  # noqa: BLE001
+            expanded, err = None, f"Unexpected error expanding the prompt: {e}"
+        if err:
+            _emit("on_error", err)
+            return _END
+        return expanded if isinstance(expanded, str) else self.initial_prompt
+
     def _resume(self):
         """Continue mode: the checkpoint, the lead files, a held summary; then the task seed.
         Ends the session after the resumed run in auto mode."""
@@ -3641,8 +3690,20 @@ class _Session:
                 if self.summary_state.get("text"):
                     self.summary_state["text"] = _summ.condense_summary(self.summary_state["text"], self.log)
                 _emit("on_continue_resumed", self.start_turn, len(self.conversation_history))
+                # A prompt given with -c is the next user message of the resumed session. It
+                # used to be dropped without a word (the review runner had to start a fresh
+                # session and repeat the first instruction to send a follow-up).
+                # Not after a restart in place: that re-executes with the original arguments
+                # plus -c, so the prompt on the command line is the first one, already in the history.
+                self._continue_prompt = "" if _RESTART.get("resumed") else self._continue_message()
+                if self._continue_prompt is _END:
+                    return _END
                 if self.auto:
                     _seed_phase_tasks(_config, self.log)
+                    if self._continue_prompt:
+                        _emit("on_user_message", self.initial_prompt)
+                        _add_user_turn(self.conversation_history, self._continue_prompt)
+                        self.log.info("CONTINUE: new prompt appended (%d chars)", len(self._continue_prompt))
                     self.result = run_agent_single(self.conversation_history, self.summary_state, self.initial_files, self.log,
                                               self.gen["temperature"], self.gen["top_p"], self.gen["top_k"],
                                               self.gen["presence_penalty"], self.max_tokens, self.ctx_size,
@@ -3654,6 +3715,9 @@ class _Session:
                         telemetry.record_cycle(status="continue_completed", duration_s=time.time() - self.t0)
                         telemetry.shutdown()
                     _log_bedrock_session_spend(self.log)
+                    # The result file and the exit class, as a fresh -a run writes them (a -c -a
+                    # resume used to leave --result-file unwritten).
+                    self._finish_auto_result()
                     return _END
                 # Non-auto: restore state and fall through to interactive loop
             else:
@@ -3786,9 +3850,13 @@ class _Session:
         # runs before the input loop, as an initial prompt would. A keyboard /restart returns
         # to the prompt. Auto mode resumes its run anyway.
         _resume_text = _restart_resume_prompt() if (self.continue_mode and self.start_turn > 0 and not self.auto) else ""
+        _cont = getattr(self, "_continue_prompt", "") if (self.continue_mode and self.start_turn > 0
+                                                          and not self.auto) else ""
+        if _cont:
+            _resume_text = _cont       # a prompt typed with -c wins over the configured resume text
         if _resume_text:
-            _emit("on_user_message", _resume_text)
-            self.conversation_history.append({"role": "user", "content": _resume_text})
+            _emit("on_user_message", self.initial_prompt if _cont else _resume_text)
+            _add_user_turn(self.conversation_history, _resume_text)
             self.log.info("RESTART: resuming with the configured prompt (%d chars)", len(_resume_text))
             run_agent_single(self.conversation_history, self.summary_state, self.initial_files, self.log,
                              self.gen["temperature"], self.gen["top_p"], self.gen["top_k"],
@@ -3924,25 +3992,7 @@ class _Session:
                     telemetry.record_cycle(status="auto_completed", duration_s=time.time() - self.t0)
                     telemetry.shutdown()
                 _log_bedrock_session_spend(self.log)
-                # F6: classify the terminal value for the supervisor; main() emits and exits with it.
-                # Classified BEFORE the result file is written so the exit rides inside the JSON (F2).
-                _code, _detail = _classify_auto_result(self.result, _LAST_ERROR_KIND, _LAST_EXIT)
-                if _code == EXIT_OK and not _last_assistant_text(self.conversation_history):
-                    # review finding 3: a run that produced NO assistant output is not 'completed'
-                    _code, _detail = EXIT_ERROR, "run produced no assistant output"
-                _info = _set_exit(_code, _detail)
-                if self.result_file:
-                    _obj, _synth = _write_result_file(self.result_file, self.conversation_history, exit_info=_info)
-                    if _synth:
-                        # F2: no valid result block — the caller still gets valid JSON; the exit code
-                        # says the contract was not met unless a harder stop already owns the code.
-                        self.log.warning("result contract: synthesized failed record written to %s", self.result_file)
-                        if _info["code"] == EXIT_OK:
-                            _info = _set_exit(EXIT_CONTRACT, "no valid result block emitted; failed record synthesized")
-                            _obj["exit"] = dict(_info)
-                            with open(self.result_file, "w", encoding="utf-8") as f:
-                                json.dump(_obj, f, indent=1, ensure_ascii=False)
-                                f.write("\n")
+                self._finish_auto_result()
                 return _END
 
     def _live_loop(self):
@@ -8332,7 +8382,7 @@ def main():
     parser.add_argument("-a", "--auto", action="store_true",
                         help="Automation mode: run prompt and exit (no interactive loop)")
     parser.add_argument("-c", "--continue", dest="continue_mode", action="store_true",
-                        help="Continue from last checkpoint (resume a crashed cycle)")
+                        help="Continue from last checkpoint (resume a crashed cycle); a prompt given with it is the next message")
     parser.add_argument("-r", "--repeat", type=int, nargs="?", const=0, default=None,
                         help="Repeat N times (fresh each run). 0 or omit = indefinite. Implies -a.")
     parser.add_argument("--setup", action="store_true", dest="run_setup",

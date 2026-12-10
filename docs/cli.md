@@ -9,7 +9,7 @@ python agent.py [OPTIONS] [PROMPT...]
 | Flag | Description |
 | --- | --- |
 | `-a`, `--auto` | Automation mode — run the prompt and exit; no interactive loop. See [Headless runs](headless.md). |
-| `-c`, `--continue` | Resume from the last checkpoint. Combine with `-a` for auto-resume-and-exit. The files that lead the trimmed window (`@AGENT.md` / `@CLAUDE.md` from the first message) are re-read from disk on resume and the fresh text replaces the copy in the message that first attached them, so an edit made between sessions reaches the model at once; a prompt given with `-c` is ignored when a checkpoint exists. |
+| `-c`, `--continue` | Resume from the last checkpoint. Combine with `-a` for auto-resume-and-exit. The files that lead the trimmed window (`@AGENT.md` / `@CLAUDE.md` from the first message) are re-read from disk on resume and the fresh text replaces the copy in the message that first attached them, so an edit made between sessions reaches the model at once; a prompt given with `-c` is the resumed session's next user message (with `-a`, the run continues with it and writes `--result-file` as a fresh run does); after a restart in place, which re-executes with the original arguments plus `-c`, the original prompt is not sent again. With no checkpoint, the prompt starts a fresh session. |
 | `-r N`, `--repeat N` | Run the prompt `N` times with fresh state each run (`0` = indefinitely). Implies `-a`. |
 | `--setup` | Run the setup wizard at startup even when a config exists (interactive TTY sessions only), then continue into the session. |
 | `--model NAME` | The main model for this run, overriding the configured one. On AI Commons without a configured model the default is `claude-v5.5-sonnet`. |
