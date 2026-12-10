@@ -1,5 +1,6 @@
 import math
 import subprocess
+import sys
 import tempfile
 import threading
 import os
@@ -131,7 +132,10 @@ def _run_subagent(prompt, timeout, tracked=False):
         # --auto: ensures the agent runs until completion without user input
         # --result-file: ensures the final answer is written to our temp file
         cmd = [
-            "python3",
+            # The interpreter running this agent, not whatever `python3` is on PATH: under a
+            # venv the PATH one lacks the agent's dependencies, and every child died at import
+            # (measured: `ModuleNotFoundError: No module named 'fitz'` from a /opt venv run).
+            sys.executable or "python3",
             agent_path,
             "--auto",
             "--result-file", result_file_path,
@@ -161,21 +165,24 @@ def _run_subagent(prompt, timeout, tracked=False):
                 "Try breaking the task into smaller pieces or increase timeout."
             )
 
-        # Check if the process failed
-        if process.returncode != 0:
-            return f"Error: sub-agent process failed with exit code {process.returncode}: {process.stderr}"
-
-        # Read the result from the file
+        result = ""
         if os.path.exists(result_file_path):
             with open(result_file_path, "r", encoding="utf-8") as f:
                 result = f.read().strip()
 
+        # A non-zero exit with a result written is a run that stopped for a classified
+        # reason (deadline, contract, …): its answer is still the answer, with the exit named.
+        if process.returncode != 0:
             if result:
-                return result
-            else:
-                return "Error: sub-agent completed but returned no final answer"
-        else:
-            return "Error: sub-agent completed but no result file was created"
+                return (f"[sub-agent exited {process.returncode}; its final answer follows]\n{result}")
+            return (f"Error: sub-agent process failed with exit code {process.returncode}: "
+                    f"{(process.stderr or '')[-4000:]}")
+
+        if result:
+            return result
+        if os.path.exists(result_file_path):
+            return "Error: sub-agent completed but returned no final answer"
+        return "Error: sub-agent completed but no result file was created"
 
     except Exception as e:
         return f"Error: running sub-agent: {str(e)}"

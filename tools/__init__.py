@@ -45,6 +45,7 @@ LOADED = []           # names loaded this session, in load order (saved in the c
 RESUME_LOADED = []    # names a checkpoint restored; moved into PENDING_LOADS at session start
 
 _log = logging.getLogger("agent")
+UNAVAILABLE = {}      # tool module -> why it could not be imported (a missing optional dependency)
 
 TIER_VALUES = ("core", "deferred", "hidden")
 
@@ -110,7 +111,14 @@ def _discover_tools():
     import pkgutil
     package_dir = Path(__file__).parent
     for finder, name, ispkg in pkgutil.iter_modules([str(package_dir)]):
-        module = importlib.import_module(f".{name}", package=__package__)
+        try:
+            module = importlib.import_module(f".{name}", package=__package__)
+        except ImportError as e:
+            # One tool's optional dependency (read_pdf needs PyMuPDF) must not take the whole
+            # agent down at import: that tool is left out and the rest load.
+            _log.warning("tool %s not loaded: %s", name, e)
+            UNAVAILABLE[name] = str(e)
+            continue
         if hasattr(module, "fn") and hasattr(module, "definition"):
             _register(module.definition["function"]["name"], module.fn, module.definition, module)
 

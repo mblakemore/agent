@@ -285,3 +285,53 @@ class TestSubagentNoneTimeout(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestSubagentInterpreterAndExit(unittest.TestCase):
+    @patch('subprocess.run')
+    def test_child_runs_under_this_interpreter(self, mock_run):
+        """A `python3` from PATH is not the venv the agent runs in; every child died at import."""
+        import sys
+        mock_run.return_value = MagicMock(returncode=0)
+        subagent("p")
+        self.assertEqual(mock_run.call_args.args[0][0], sys.executable)
+
+    @patch('subprocess.run')
+    def test_a_classified_nonzero_exit_keeps_the_answer(self, mock_run):
+        def side_effect(args, **kwargs):
+            with open(args[args.index("--result-file") + 1], "w") as f:
+                f.write("partial answer")
+            return MagicMock(returncode=10, stderr="")
+        mock_run.side_effect = side_effect
+        out = subagent("p")
+        self.assertIn("exited 10", out)
+        self.assertIn("partial answer", out)
+
+    @patch('subprocess.run')
+    def test_a_nonzero_exit_without_an_answer_is_an_error(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=1, stderr="Traceback ...")
+        self.assertTrue(subagent("p").startswith("Error: sub-agent process failed with exit code 1"))
+
+
+class TestToolDiscovery(unittest.TestCase):
+    def test_a_tool_whose_import_fails_is_skipped(self):
+        import importlib
+        import tools as registry
+        real = importlib.import_module
+
+        def fake(name, package=None):
+            if name == ".read_pdf":
+                raise ModuleNotFoundError("No module named 'fitz'")
+            return real(name, package=package)
+        saved = {k: dict(getattr(registry, k)) for k in ("DEFINITIONS", "TIERS", "META", "MAP_FN")}
+        try:
+            with patch("importlib.import_module", side_effect=fake):
+                registry._discover_tools()
+            self.assertIn("read_pdf", registry.UNAVAILABLE)
+            self.assertIn("exec_command", registry.DEFINITIONS)
+        finally:
+            for k, v in saved.items():
+                getattr(registry, k).clear()
+                getattr(registry, k).update(v)
+            registry.UNAVAILABLE.pop("read_pdf", None)
+            registry.rebuild()

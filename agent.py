@@ -247,6 +247,23 @@ def _drain_monitor_injections(conversation_history, framing=None):
     return True
 
 
+def _live_background_work():
+    """[(id, description)] of background subagents and exec sessions still running."""
+    try:
+        return [(src.id, src.describe()) for src in monitor_bus.list_sources(live_only=True)
+                if src.kind in ("subagent", "session")]
+    except Exception:  # noqa: BLE001 — a bus problem must not hold the run's end
+        return []
+
+
+def _background_work_note(bg):
+    ids = ", ".join(f'"{i}"' for i, _d in bg)
+    return (f"{len(bg)} background job(s) you started are still running: "
+            + "; ".join(d for _i, d in bg)
+            + ". This run ends when you finish, and they are killed with it, their output lost. "
+            f"If you need them, call wait(all_of=[{ids}]); otherwise reply again to finish without them.")
+
+
 def _has_pending_tool_calls(conversation_history):
     """True if the most recent assistant tool-call batch has any tool_call
     without a matching tool result — i.e. injecting a user turn now would
@@ -4403,6 +4420,9 @@ class _Run:
         # The F9 notice waits here until the turn's tool results are all in, then goes in as
         # the framework's own user-turn note (see _dispatch), not inside the tool result.
         self._refusal_note = None
+        # Background work (subagents, exec sessions) still running when a headless run's
+        # final answer came in: said once per set of ids (see _text_only).
+        self._bg_warned = ()
         if self._DEADLINE_S > 0 and self._GRIND_ELAPSED_S <= 0:
             # a stuck run should escalate while there is still time to act on advice
             self._GRIND_ELAPSED_S = 0.5 * self._DEADLINE_S
@@ -6170,6 +6190,21 @@ class _Run:
                 self._recent_text_hashes.clear()
                 self.log.debug("monitor injection consumed at turn-complete; continuing")
                 return _NEXT
+            # A headless run ends at its final answer, and background subagents and exec
+            # sessions die with it, answers lost (measured: a review's second-pass subagent
+            # was still running when the parent wrote its report). Say so once per set of
+            # running ids and give the model one more turn to wait() for them or finish.
+            if _AUTO_MODE and not (self._deadline_hard or self._refusal_hard):
+                _bg = _live_background_work()
+                _ids = tuple(sorted(i for i, _d in _bg))
+                if _ids and _ids != self._bg_warned:
+                    self._bg_warned = _ids
+                    self.log.warning("final answer with background work still running: %s", ", ".join(_ids))
+                    _emit("on_notice", "warn", f"[{len(_ids)} background job(s) still running — "
+                                               f"asked the model to wait or finish]")
+                    self.conversation_history.append({"role": "user", "content": (
+                        _RUNTIME_NOTE_HEAD + "\n" + _background_work_note(_bg))})
+                    return _NEXT
 
             # Q.01 guard: fires regardless of _NUDGE_ENABLED.  In no-nudge
             # mode the session stops immediately on any text-only response,
