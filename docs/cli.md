@@ -29,7 +29,7 @@ python agent.py [OPTIONS] [PROMPT...]
 | `--result-contract` | Require the final message to end with a fenced JSON result block (`{"contract": 1, "status": …, "summary": …}`); with `--result-file` the file receives the validated JSON only. Built-in schema unless `--result-schema` is given. See [Headless runs](headless.md#result-contract). |
 | `--result-schema SCHEMA.json` | JSON schema for the result contract (implies `--result-contract`). A separate flag so the positional prompt is never mistaken for the schema path. |
 | `--job FILE.yaml\|FILE.json` | Declarative job file; implies `-a` (a job is a run that ends). Sugar over `--goal` / `--deliverable` / `--deadline`, plus an `acceptance` command the **runner** re-runs after the agent exits (exit `16` if it fails) and an `env_allow` allowlist. See [The job contract](job-contract.md). |
-| `PROMPT...` | Initial prompt. Optional in interactive mode. `@path` in the prompt attaches that file; `@AGENT.md` / `@CLAUDE.md` is loaded whole as the identity file. |
+| `PROMPT...` | Initial prompt. Optional in interactive mode. `@path` in the prompt attaches that file (a path inside the working directory: `@notes.md`, `@src/a.py`, `@./x`, `@.tmp/task.md`); `@AGENT.md` / `@CLAUDE.md` is loaded whole as the identity file. A reference that looks like a path (it has a `.` or `/`) but names no file stops the prompt with an error. |
 
 Press **Escape twice** within 400ms to cancel a streaming response.
 

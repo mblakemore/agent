@@ -68,3 +68,34 @@ class TestExpandFileRefsOSErrors(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDotRefs(unittest.TestCase):
+    """`@.tmp/x` was silently left as text: FILE_REF wanted a letter, `./`, `../` or `/`."""
+
+    def setUp(self):
+        self._orig_cwd = os.getcwd()
+        self._tmpdir = tempfile.mkdtemp()
+        os.chdir(self._tmpdir)
+
+    def tearDown(self):
+        os.chdir(self._orig_cwd)
+        import shutil
+        shutil.rmtree(self._tmpdir, ignore_errors=True)
+
+    def test_a_dot_directory_ref_is_attached(self):
+        Path(".tmp").mkdir()
+        Path(".tmp/task.md").write_text("do the thing\n")
+        expanded, files, err = _expand_file_refs("Your task is in @.tmp/task.md, go.")
+        self.assertIsNone(err)
+        self.assertIn("do the thing", files)
+
+    def test_a_dot_file_ref_is_attached(self):
+        Path(".notes").write_text("n\n")
+        _expanded, files, err = _expand_file_refs("see @.notes")
+        self.assertIsNone(err)
+        self.assertIn("[.notes: 1 lines]", files)
+
+    def test_what_is_not_a_ref_stays_text(self):
+        import lead
+        self.assertEqual(lead.FILE_REF.findall("a@.b mail@x.org @... @. "), [])

@@ -12,7 +12,9 @@ import os
 import re
 from pathlib import Path
 
-FILE_REF = re.compile(r"(?<!\w)@(\.{0,2}/[^\s,;)]+|(?![^\s@]*[@:])[A-Za-z_][^\s,;:)}\]]*)")
+# @path: `./x`, `../x`, `/x`, a name starting with a letter or `_`, or a dot-file / dot-directory
+# (`@.tmp/notes.md`, `@.agent/plan.md`), which was silently left as text before.
+FILE_REF = re.compile(r"(?<!\w)@(\.{0,2}/[^\s,;)]+|(?![^\s@]*[@:])(?:[A-Za-z_]|\.[A-Za-z0-9_])[^\s,;:)}\]]*)")
 RUNTIME_NOTE_HEAD = "[Runtime note — from the framework, not the user or the tool]"
 
 _CFG = {"max_full_lines": 800, "preview_lines": 200, "model_guards": True,
