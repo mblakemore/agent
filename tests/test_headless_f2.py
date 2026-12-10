@@ -61,6 +61,27 @@ def contract_cfg():
 
 
 class TestResultFile:
+    def test_a_run_stopped_mid_tool_call_says_so(self, tmp_path, contract_cfg):
+        """Measured: a stopped run left the result file empty, another left a mid-run aside
+        in it as if it were the answer."""
+        contract_cfg["result_contract"] = False
+        hist = [{"role": "user", "content": "q"},
+                {"role": "assistant", "content": "an aside while working"},
+                {"role": "tool", "tool_call_id": "a", "content": "ok"},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "b"}]},
+                {"role": "tool", "tool_call_id": "b", "content": "REFUSED: stop"}]
+        out = tmp_path / "r.txt"
+        _write_result_file(str(out), hist, exit_info={"code": 1, "name": "error", "detail": "refusal stop"})
+        text = out.read_text(encoding="utf-8")
+        assert text.startswith("[no final message: the run ended without one (error refusal stop)]")
+        assert text.endswith("earlier in the run:\n\nan aside while working")
+
+    def test_no_text_at_all(self, tmp_path, contract_cfg):
+        contract_cfg["result_contract"] = False
+        out = tmp_path / "r.txt"
+        _write_result_file(str(out), [{"role": "user", "content": "q"}])
+        assert out.read_text(encoding="utf-8") == "[no final message: the run ended without one]"
+
     def test_without_contract_raw_text_is_byte_identical(self, tmp_path, contract_cfg):
         contract_cfg["result_contract"] = False
         hist = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "plain final text — no JSON"}]

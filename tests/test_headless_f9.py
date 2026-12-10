@@ -198,6 +198,9 @@ class TestBoundedStop:
         assert all("blocked" in m["content"] for m in refused)
         assert _agent._LAST_REFUSAL and _agent._LAST_REFUSAL["turn"] == 1
         assert rc == "done"
+        # stopped without answering is not 'completed'
+        assert _agent._LAST_EXIT and _agent._LAST_EXIT["code"] == _agent.EXIT_ERROR
+        assert "capability refusal stop" in _agent._LAST_EXIT["detail"]
         # the window is bounded: the run did not consume every scripted turn
         assert mock_llm.call_count < 8
 

@@ -30,7 +30,8 @@ and no result emitted. With a deadline set, the clock starts at run start and th
 the same message channel the turn wind-down uses; the fractions are `cycle.deadline_warn_fracs`. At
 100% the stop is structural: tool calls are refused (each still receives a paired result saying why),
 the success-check and claim gates stand down, and the run takes the final-result path — the process
-exits `10` and, when `--result-file` is set, the file holds whatever the model said last. A grind
+exits `10` and, when `--result-file` is set, the file holds the final message (see below when there
+is none). A grind
 escalation defaults to half the deadline when `cycle.grind_elapsed_s` is unset, and an advisor
 consult that cannot finish in the time left is skipped with a notice rather than started. Unset
 (`0`) is today's behaviour exactly.
@@ -52,7 +53,12 @@ hard stop, the run exits and the result file receives a synthesized
 **always** gets valid JSON; the process exits `11` unless a harder stop already owns the code. Two
 valid blocks → last wins. The exit classification is folded into the JSON as
 `"exit": {code, name, detail}`. An unreadable schema refuses to start (exit `14`). Without the
-flag, `--result-file` is byte-identical to the raw behaviour.
+flag, `--result-file` holds the run's final message as text. A run that ended without one (stopped
+while it was still calling tools, or with no output at all) does not leave the file empty or pass
+off an earlier aside as the answer: the file starts with
+`[no final message: the run ended without one (<exit name> <detail>)]`, followed by the last text
+the model wrote, marked as earlier text. A capability-refusal stop that never got a final message
+exits `1` (`capability refusal stop: …`), not `0`.
 
 ## Bulk belongs in files
 

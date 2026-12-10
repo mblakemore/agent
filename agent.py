@@ -962,12 +962,39 @@ def _last_assistant_text(conversation_history):
     return ""
 
 
+def _final_assistant_text(conversation_history):
+    """The text of the LAST assistant message ('' when it has none, or there is none): the
+    run's final message. _last_assistant_text instead finds the last one with any text."""
+    for msg in reversed(conversation_history):
+        if msg.get("role") == "assistant":
+            c = msg.get("content")
+            return c if isinstance(c, str) else ""
+    return ""
+
+
+def _no_final_message_text(earlier, exit_info=None):
+    """What the result file says when the run ended without a final message: why (the
+    classified exit), then the last text the model wrote earlier, marked as such."""
+    why = ""
+    if exit_info:
+        why = f" ({exit_info.get('name', '')} {exit_info.get('detail', '')})".replace(" )", ")")
+    out = f"[no final message: the run ended without one{why}]"
+    if earlier:
+        out += "\n\nThe last text the model wrote, earlier in the run:\n\n" + earlier
+    return out
+
+
 def _write_result_file(result_file, conversation_history, exit_info=None, schema=None):
-    """Raw text when the contract is off (byte-identical to the historical behavior).
+    """Raw text when the contract is off: the final message, as it always was. A run that
+    ended without one (stopped while still calling tools, or with no output at all) gets
+    a one-line note naming the exit instead of an empty file, followed by the last text the
+    model wrote, marked as earlier text rather than passed off as the answer.
     When armed: the validated block as JSON, with the exit classification folded in; no
     valid block → a synthesized failed record, and the caller learns via (obj, synthesized)."""
     text = _last_assistant_text(conversation_history)
     if not _result_contract_armed():
+        if not _final_assistant_text(conversation_history).strip():
+            text = _no_final_message_text(text, exit_info)
         with open(result_file, "w", encoding="utf-8") as f:
             f.write(text)
         return None, False
@@ -5351,6 +5378,9 @@ class _Run:
             if self._refusal_hard_turns > 2:
                 self.log.error("REFUSAL STOP: no final result after %d post-stop turns — stopping",
                           self._refusal_hard_turns - 1)
+                # Not 'completed': the run was stopped and never answered.
+                _set_exit(EXIT_ERROR, f"capability refusal stop: {self._refusal_tool} refused at turn "
+                                      f"{self._refusal_first_turn}, no final message after the stop")
                 return "done"
         # F1 — the wall-clock twin of the ladder above. Rides the same message channel; when
         # both apply on one turn the deadline message wins (it is the one with a hard stop

@@ -93,7 +93,9 @@ class TestAgentResultFile(unittest.TestCase):
 
         with open(self.result_file, "r", encoding="utf-8") as f:
             content = f.read()
-        self.assertEqual(content, "")
+        # Not an empty file a caller reads as "nothing to report": the exit is named.
+        self.assertEqual(content, "[no final message: the run ended without one "
+                                  "(error run produced no assistant output)]")
 
 if __name__ == '__main__':
     unittest.main()
