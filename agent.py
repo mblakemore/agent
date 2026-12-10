@@ -1201,10 +1201,21 @@ _TOOLS_CFG = dict(_TOOLS_DEFAULTS)
 if isinstance(_config.get("tools"), dict):
     _TOOLS_CFG.update(_config["tools"])
 _tools_whitelist = _config.get("preferences", {}).get("tools_whitelist")
+
+
+def _advisor_tier(cfg):
+    """consult_advisor's tier for this config: None (off, stays hidden), "core" for an advisor
+    the operator set up (its own model/endpoint: its schema and when-to-use text ride in every
+    request), "deferred" for the default self-consult of main's endpoint."""
+    from tools.consult_advisor import advisor_active, advisor_dedicated
+    if not advisor_active(cfg):
+        return None
+    return "core" if advisor_dedicated(cfg) else "deferred"
+
+
 try:
-    from tools.consult_advisor import advisor_active as _advisor_active_for_tier
-    if _advisor_active_for_tier(_config):
-        _registry.set_tier("consult_advisor", "deferred")
+    if _advisor_tier(_config):
+        _registry.set_tier("consult_advisor", _advisor_tier(_config))
 except Exception:
     pass
 # ── Runtime controls a tool may call (tools.RUNTIME) ──────────────────────────

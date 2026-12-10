@@ -171,6 +171,19 @@ def advisor_active(cfg: dict) -> bool:
     return bool(raw.get("enabled", True))
 
 
+def advisor_dedicated(cfg: dict) -> bool:
+    """True when the operator configured an advisor of its own (a model, an endpoint or a
+    backend kind in the `advisor` block) and did not disable it — as opposed to the default
+    self-consult of main's endpoint. agent.py puts the tool in the core tier then: a
+    configured advisor named only in the deferred catalog line went unused for 1,061 calls."""
+    if not isinstance(cfg, dict):
+        return False
+    raw = cfg.get("advisor") or {}
+    if not isinstance(raw, dict) or not advisor_active(cfg):
+        return False
+    return any(isinstance(raw.get(k), str) and raw.get(k).strip() for k in ("model", "base_url", "kind"))
+
+
 def _load_cfg() -> dict:
     """Read .agent/config.json FIRST, then legacy ./config.json — the SAME
     precedence as agent.py's _load_config, so the tool and the gate hook
