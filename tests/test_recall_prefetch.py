@@ -16,7 +16,7 @@ from tools.wait import fn as wait_fn
 
 NOTES = [
     {"id": "n1", "note": "The default wallpaper is lighthouse.jpg; the owner picked the Harbor theme."},
-    {"id": "n2", "note": "Team offsite is on December 7th at the lake house."},
+    {"id": "n2", "note": "Team offsite is on December 7th 2026 at the lake house."},
     {"id": "n3", "note": "When the build server stalls, check the cache disk before restarting it."},
     {"id": "n4", "note": "Invoice run is due on 2026-12-04; finance signs it off."},
 ]
