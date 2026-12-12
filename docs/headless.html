@@ -32,7 +32,7 @@
   <main id="main">
     <p class="eyebrow">Headless runs</p>
 <h1>Headless runs</h1>
-<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/headless.md"><code>docs/headless.md</code></a> · last changed 2026-11-11 (3df643d)</p>
+<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/headless.md"><code>docs/headless.md</code></a> · last changed 2026-12-10 (11c8f27)</p>
 <p><code>agent.py -a</code> is often spawned by a supervisor — a batch queue, CI job, cron entry or another
 agent — that imposes a wall-clock budget, consumes a result, and kills the process on overrun.
 These behaviours exist for that audience; interactive sessions are untouched. The flags are on the
@@ -56,7 +56,8 @@ and no result emitted. With a deadline set, the clock starts at run start and th
 the same message channel the turn wind-down uses; the fractions are <code>cycle.deadline_warn_fracs</code>. At
 100% the stop is structural: tool calls are refused (each still receives a paired result saying why),
 the success-check and claim gates stand down, and the run takes the final-result path — the process
-exits <code>10</code> and, when <code>--result-file</code> is set, the file holds whatever the model said last. A grind
+exits <code>10</code> and, when <code>--result-file</code> is set, the file holds the final message (see below when there
+is none). A grind
 escalation defaults to half the deadline when <code>cycle.grind_elapsed_s</code> is unset, and an advisor
 consult that cannot finish in the time left is skipped with a notice rather than started. Unset
 (<code>0</code>) is today's behaviour exactly.</p>
@@ -76,7 +77,12 @@ hard stop, the run exits and the result file receives a synthesized
 <strong>always</strong> gets valid JSON; the process exits <code>11</code> unless a harder stop already owns the code. Two
 valid blocks → last wins. The exit classification is folded into the JSON as
 <code>"exit": {code, name, detail}</code>. An unreadable schema refuses to start (exit <code>14</code>). Without the
-flag, <code>--result-file</code> is byte-identical to the raw behaviour.</p>
+flag, <code>--result-file</code> holds the run's final message as text. A run that ended without one (stopped
+while it was still calling tools, or with no output at all) does not leave the file empty or pass
+off an earlier aside as the answer: the file starts with
+<code>[no final message: the run ended without one (&lt;exit name&gt; &lt;detail&gt;)]</code>, followed by the last text
+the model wrote, marked as earlier text. A capability-refusal stop that never got a final message
+exits <code>1</code> (<code>capability refusal stop: …</code>), not <code>0</code>.</p>
 <h2 id="bulk-belongs-in-files">Bulk belongs in files</h2>
 <p><code>limits.tool_result_max_chars</code>, default 20 000. A tool result over the cap is written to
 <code>.agent/spill/&lt;turn&gt;-&lt;tool&gt;-&lt;ts&gt;.txt</code> and the model receives a reference — path, size, line
@@ -114,12 +120,25 @@ check is configured, the existing advisor escalation. A substantive batch (edit,
 resets the window.</p>
 <h2 id="capability-refusals-end-the-run-bounded">Capability refusals end the run, bounded</h2>
 <p>A tool that exits non-zero saying the run was not granted something (a missing key, blocked
-egress, a permission, a quota) gets a one-time notice appended to its own result: do not build a
-substitute, <code>blocked</code> is the required exit. If the run is still calling tools
-<code>cycle.refusal_max_turns</code> turns later (default 5, <code>refusal_max_turns</code> in a job file, 0 = off),
-tool calls are refused and the final result is forced; a missing result block becomes a
-synthesized <code>blocked</code> record naming the tool and its exit code. Headless runs only; files the run
-merely read are never classified as refusals.</p>
+egress, a permission, a quota) gets a one-time notice: do not build a substitute, <code>blocked</code> is the
+required exit. The notice is a runtime note of its own (a user-turn message headed <code>[Runtime note —
+from the framework …]</code>) right after the tool results, not text appended to the result: a model
+that guards against prompt injection declines instructions it finds inside tool output. If the run
+is still calling tools <code>cycle.refusal_max_turns</code> turns later (default 5, <code>refusal_max_turns</code> in a
+job file, 0 = off), tool calls are refused and the final result is forced; a missing result block
+becomes a synthesized <code>blocked</code> record naming the tool and its exit code. Headless runs only.</p>
+<p>What counts as a refusal is narrow on purpose, because the words also appear in ordinary data (a
+codebase about quotas is full of "refused" and "429"):</p>
+<ul>
+<li>files the run merely read (<code>read_file</code>, <code>search_files</code>) are never classified;</li>
+<li>an <code>exec_command</code> whose every command only reads or searches (<code>cat</code>, <code>sed -n</code>, <code>grep</code>, <code>rg</code>,
+  <code>head</code>, <code>git diff</code>/<code>log</code>/<code>show</code>, …, with no redirect into a file) is never classified: a
+  non-zero exit there is about the data (grep found nothing), and what it printed is the data;</li>
+<li>otherwise the exit must be non-zero and the refusal must be in the last 12 lines of the output,
+  where a failing command says why; <code>REFUSED</code> counts only in capitals;</li>
+<li>an exit status echoed by the command (<code>; echo "EXIT_CODE=$?"</code>) is read only when the command
+  echoes <code>$?</code> and only from the last two lines.</li>
+</ul>
 <h2 id="memory-ceiling">Memory ceiling</h2>
 <p>The process watches its own resident size. Past <code>AGENT_MEM_WARN_MB</code> (default 8192) it logs a
 warning each turn; past <code>AGENT_MEM_HARD_MB</code> (default 12288) it exits cleanly with the <code>memory</code>
