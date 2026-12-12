@@ -83,3 +83,16 @@ def test_a_restart_in_place_does_not_resend_the_original_prompt(tmp_path):
     with patch.dict(agent._RESTART, {"resumed": {"by": "tool", "reason": "r"}}):
         seen = _run(history, "orig task", True, tmp_path)
     assert seen["history"][-1] == {"role": "assistant", "content": "partial"}
+
+
+def test_the_same_command_line_run_again_does_not_resend_the_first_prompt(tmp_path, monkeypatch):
+    """A watchdog that restarts a crashed run with its original arguments plus -c is not a
+    follow-up: the prompt is the one the session started with."""
+    import sys
+    state = {"text": "", "up_to": 0, "first_prompt": agent._prompt_mark("orig task")}
+    monkeypatch.setattr(sys.modules[__name__], "_cp", lambda h: (h, dict(state), 3, None, True))
+    start = lambda: [{"role": "user", "content": "orig task"}, {"role": "assistant", "content": "partial"}]  # noqa: E731
+    seen = _run(start(), "orig task ", True, tmp_path)
+    assert seen["history"][-1] == {"role": "assistant", "content": "partial"}
+    again = _run(start(), "now also do B", True, tmp_path)
+    assert again["history"][-1]["content"].endswith("now also do B")

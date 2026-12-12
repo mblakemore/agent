@@ -288,3 +288,9 @@ class TestSuccessGateHonoursBlocked:
             run_agent_single(history, {"text": "", "up_to": 0}, [], MagicMock())
         turned_back = [m for m in history if m.get("role") == "user" and "still FAILS" in str(m.get("content"))]
         assert turned_back, "a done claim against a failing check is still turned back"
+
+
+def test_git_remote_is_not_a_read():
+    """`git remote update` reaches the network: an auth refusal there is a real one."""
+    assert not _agent._only_reads("git remote update")
+    assert _agent._only_reads("git -C repo log --oneline | head")

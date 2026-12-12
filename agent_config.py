@@ -406,6 +406,9 @@ def warn_if_world_readable_with_key(config_path, user_config):
         )
 
 
+USER_SET = set()   # (section, key) pairs the config file itself sets, as of the last load()
+
+
 def load():
     """Load configuration from CWD/config.json, deep-merged with defaults.
 
@@ -426,9 +429,11 @@ def load():
         try:
             with open(config_path, "r", encoding="utf-8", errors="replace") as f:
                 user_config = json.load(f)
+            USER_SET.clear()
             for section in config:
                 if section in user_config and isinstance(user_config[section], dict):
                     config[section].update(user_config[section])
+                    USER_SET.update((section, k) for k in user_config[section])
             # Carry through top-level overrides that aren't DEFAULTS
             # sections: scalar keys (log_dir, log_prefix) AND new dict sections
             # such as `advisor` (a role the defaults don't ship). Without this a

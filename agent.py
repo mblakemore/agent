@@ -247,6 +247,12 @@ def _drain_monitor_injections(conversation_history, framing=None):
     return True
 
 
+def _prompt_mark(prompt):
+    """A short mark of a session's first prompt, kept in the checkpoint (summary_state
+    "first_prompt") so `-c` can tell the same command line run again from a follow-up."""
+    return hashlib.sha1(str(prompt or "").strip().encode("utf-8", "replace")).hexdigest()[:16]
+
+
 def _add_user_turn(conversation_history, text):
     """A new user message on a resumed history: merged into the last message when that is
     already a user turn (an interrupted session can end on one), so roles still alternate."""
@@ -566,8 +572,8 @@ _REFUSAL_READERS = frozenset({
 _REFUSAL_GIT_READERS = frozenset({
     "diff", "show", "log", "grep", "status", "blame", "ls-files", "ls-tree", "cat-file",
     "rev-parse", "rev-list", "branch", "tag", "describe", "merge-base", "shortlog", "reflog",
-    "name-rev", "config", "remote", "worktree", "for-each-ref", "whatchanged", "range-diff",
-})
+    "name-rev", "worktree", "for-each-ref", "whatchanged", "range-diff",
+})   # not `remote` (update/show reach the network, where a real refusal comes from) nor `config`
 _SHELL_SPLIT = re.compile(r"\|\||&&|[|;&\n]")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\S*$")
 
@@ -2777,14 +2783,17 @@ _lead_tokens, _collapse_edge, _log_lead = _cw.lead_tokens, _cw.collapse_edge, _c
 _build_context = _cw.build_context
 
 
-def _caching_message_cap(configured, ctx_size):
+def _caching_message_cap(configured, ctx_size, explicit=False):
     """The message cap for a prompt-caching backend whose window was detected, or None to keep
     the configured one. The default cap (30 messages) is sized for small local windows: on a
     200k-token window it evicted every ~7 turns at 10-20% of the token budget (measured on a
     review run: 118 eviction misses, each re-writing the lead identity files and the window
     behind them, each with a summary call). Only the shipped default is scaled, like /setup
-    calibrate does (~1 message per 480 tokens, 30..500); a value set in config is kept."""
+    calibrate does (~1 message per 480 tokens, 30..500); a value set in config is kept,
+    also one that equals the default (`explicit`: the config file has the key)."""
     default = _cfg.DEFAULTS["context"]["max_context_messages"]
+    if explicit:
+        return None
     try:
         if int(configured) != int(default) or not ctx_size:
             return None
@@ -3495,7 +3504,8 @@ class _Session:
             _config["context"]["ctx_size"] = self.ctx_size
             self.log.info("AI Commons context: model window capped to %d tokens, using ctx_size=%d",
                      detected, self.ctx_size)
-            _cap = _caching_message_cap(_config["context"].get("max_context_messages"), self.ctx_size)
+            _cap = _caching_message_cap(_config["context"].get("max_context_messages"), self.ctx_size,
+                                        explicit=("context", "max_context_messages") in _cfg.USER_SET)
             if _cap is not None:
                 _cw.MAX_CONTEXT_MESSAGES = _cap
                 _config["context"]["max_context_messages"] = _cap
@@ -3726,6 +3736,12 @@ class _Session:
                 # Not after a restart in place: that re-executes with the original arguments
                 # plus -c, so the prompt on the command line is the first one, already in the history.
                 self._continue_prompt = "" if _RESTART.get("resumed") else self._continue_message()
+                if self._continue_prompt and self._continue_prompt is not _END and \
+                        _prompt_mark(self.initial_prompt) == self.summary_state.get("first_prompt"):
+                    # The same command line run again with -c (a watchdog restarting a crashed
+                    # run): the prompt is the session's first, already in the history.
+                    self.log.info("CONTINUE: the prompt is this session's first one; not sent again")
+                    self._continue_prompt = ""
                 if self._continue_prompt is _END:
                     return _END
                 if self.auto:
@@ -3918,6 +3934,7 @@ class _Session:
                 # must be in it, or the model does not see them before the first eviction.
                 self.expanded = (f"{self.expanded}\n\nPINNED INSTRUCTIONS (always follow these):\n{pinned}"
                                  if isinstance(self.expanded, str) else self.expanded)
+            self.summary_state["first_prompt"] = _prompt_mark(self.initial_prompt)
             if _keep_task_enabled(self.auto):
                 _kept_task = _task_text(self.initial_prompt)
                 self.summary_state["task"] = _kept_task
