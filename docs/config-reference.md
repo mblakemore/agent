@@ -439,7 +439,7 @@ Extension keys sent only when the main backend's `kind` is `"llamacpp"`. They ar
 
 ## The monitors file
 
-Not part of `config.json`, but configuration an always-on agent carries. A monitor armed by the `monitor` tool with `persist=true` is saved to `.agent/monitors.json` (or the path in `AGENT_MONITORS_FILE`) and re-armed when the agent restarts. Each entry holds what the tool call gave it: `label`, `command` or `path`, `interval_seconds` (default 15, minimum 2), `prefix`, `dedup`, and, for the gate, `brief`, `bypass` and `quiet`. The file can be edited by hand between sessions; a brief on a persisted monitor is inert until `preferences.gate.enabled` is true. See [How it works](how-it-works.md#the-event-bus-sources-wait-and-the-gate).
+Not part of `config.json`, but configuration an always-on agent carries. A monitor armed by the `monitor` tool with `persist=true` is saved to `.agent/monitors.json` (or the path in `AGENT_MONITORS_FILE`) and re-armed when the agent restarts. Each entry holds what the tool call gave it: `label`, `command` or `path`, `interval_seconds` (default 15, minimum 2), `prefix`, `dedup`, `stream` (only on a monitor armed with `stream=true`: the command stays running and each line is delivered as printed; the interval is then the spacing between deliveries, default 1, minimum 0.2), and, for the gate, `brief`, `bypass` and `quiet`. An agent.py from before stream monitors ignores `stream` and polls the command, which prints nothing if it never exits. The file can be edited by hand between sessions; a brief on a persisted monitor is inert until `preferences.gate.enabled` is true. See [How it works](how-it-works.md#the-event-bus-sources-wait-and-the-gate).
 
 ## Full example
 

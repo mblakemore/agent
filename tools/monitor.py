@@ -13,9 +13,9 @@ import monitor_bus
 _MAX_LABEL = 40
 
 
-def fn(action="arm", label=None, command=None, interval_seconds=15,
-       prefix=None, dedup=True, persist=False, path=None, brief=None, bypass=None,
-       quiet=None):
+def fn(action="arm", label=None, command=None, interval_seconds=None,
+       prefix=None, dedup=None, persist=False, path=None, brief=None, bypass=None,
+       quiet=None, stream=False):
     """Manage background monitors.
 
     Args:
@@ -24,9 +24,12 @@ def fn(action="arm", label=None, command=None, interval_seconds=15,
         command: shell command run each interval (required to arm, unless path);
             non-empty stdout is injected into the conversation.
         path: a file to watch instead of a command; what is appended to it is the output.
-        interval_seconds: seconds between runs (min 2). Default 15.
+        stream: keep the command running; each line it prints is delivered as it is
+            printed. The command must flush every line.
+        interval_seconds: seconds between runs (min 2). Default 15. With stream: the
+            spacing between deliveries while lines keep arriving (min 0.2, default 1).
         prefix: text prefixed to each injection. Default "[monitor:<label>] ".
-        dedup: skip identical consecutive output (default true).
+        dedup: skip identical consecutive output (default true; false with stream).
         persist: save the monitor so it is re-armed when agent.py restarts.
         brief: what is worth waking you for; the rest is held for a digest (gate).
         bypass: regex; matching output always wakes you. quiet: regex; always held.
@@ -38,7 +41,8 @@ def fn(action="arm", label=None, command=None, interval_seconds=15,
         if not active:
             return "No active monitors."
         return "Active monitors:\n" + "\n".join(
-            f"  - {m['label']}: `{m['command']}` every {m['interval']:g}s"
+            f"  - {m['label']}: `{m['command']}` "
+            + ("streaming" if m.get("stream") else f"every {m['interval']:g}s")
             + (" (gated)" if m.get("gated") else "")
             for m in active)
 
@@ -62,17 +66,26 @@ def fn(action="arm", label=None, command=None, interval_seconds=15,
         gated = bool(monitor_bus.gate_enabled() and (brief or bypass or quiet))
         if (brief or bypass or quiet) and not monitor_bus.gate_enabled():
             return "Error: brief/bypass/quiet need the gate (preferences.gate.enabled)."
+        stream = bool(stream)
+        if stream and not has_cmd:
+            return "Error: 'stream' needs a 'command' (a watched file is polled)."
+        if dedup is None:
+            dedup = not stream
         px = prefix if isinstance(prefix, str) else f"[monitor:{label.strip()}] "
         r = monitor_bus.arm(label.strip(), (command or "").strip(),
                             interval=interval_seconds, prefix=px, dedup=bool(dedup),
                             persist=bool(persist), path=(path or "").strip() or None,
-                            brief=brief or "", bypass=bypass or "", quiet=quiet or "")
+                            brief=brief or "", bypass=bypass or "", quiet=quiet or "",
+                            stream=stream)
         if not r.get("ok"):
             return f"Error: {r.get('error')}"
         verb = "replaced" if r.get("replaced") else "armed"
         what = (f"watching `{path.strip()}`" if has_path and not has_cmd
                 else f"running `{command.strip()}`")
-        return (f"Monitor '{label.strip()}' {verb} — {what} every {r['interval']:g}s; "
+        how = ("as a stream (it stays running; each line it prints is delivered as it is "
+               "printed, and it is restarted if it exits)" if r.get("stream")
+               else f"every {r['interval']:g}s")
+        return (f"Monitor '{label.strip()}' {verb} — {what} {how}; "
                 f"its output will pop into the conversation as it arrives, at your next "
                 f"natural tool-result boundary. "
                 + ("It is gated: output is judged against your brief first and the rest "
@@ -106,6 +119,8 @@ definition = {
             "return nothing until there is something new. path= watches a file "
             "instead (new lines are the output). With the gate enabled, brief= "
             "has the summary model hold what is not worth a wake and digest it later; "
+            "stream=true keeps one command running and delivers each line as it is "
+            "printed (a follower of an event stream or a log). "
             "wait() blocks until a monitor (or a background job) has something."),
         "parameters": {
             "type": "object",
@@ -141,7 +156,11 @@ definition = {
                 },
                 "interval_seconds": {
                     "type": "number",
-                    "description": "Seconds between runs (min 2). Default 15.",
+                    "description": "Seconds between runs (min 2). Default 15. With stream: the spacing between deliveries while lines keep arriving (min 0.2, default 1).",
+                },
+                "stream": {
+                    "type": "boolean",
+                    "description": "Keep the command running instead of re-running it: each line it prints is delivered as it is printed, with no poll delay. The command must flush every line (python -u, stdbuf -oL). It is restarted if it exits. Default false.",
                 },
                 "prefix": {
                     "type": "string",
@@ -153,7 +172,7 @@ definition = {
                 },
                 "dedup": {
                     "type": "boolean",
-                    "description": "Skip identical consecutive output. Default true.",
+                    "description": "Skip identical consecutive output. Default true (false with stream).",
                 },
             },
             "required": ["action"],

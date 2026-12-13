@@ -18,7 +18,8 @@ Armed via the `monitor` tool (tools/monitor.py); drained by agent.py.
 
 Sources, the gate and `wait` (2026-11): everything the agent is tracking is a *source*
 on this one bus: a monitor (a command on an interval, or a watched file), a background
-exec session, a background subagent. A finished session or subagent puts one item on the
+exec session, a background subagent. A monitor armed with `stream` keeps its command
+running instead: each line it prints is delivered as it is printed (no poll delay). A finished session or subagent puts one item on the
 bus by itself, so the common case is one wake and no polling. A source may carry a
 *brief* (gate.py): then its output is judged by the summary model and only a "wake"
 verdict is enqueued; "hold" verdicts accumulate as a digest that rides on the next wake.
@@ -26,11 +27,13 @@ verdict is enqueued; "hold" verdicts accumulate as a digest that rides on the ne
 listed sources do), and returns everything that is ready; typed input interrupts it.
 """
 
+import collections
 import json
 import logging
 import os
 import queue as _queue
 import secrets
+import select
 import signal
 import subprocess
 import threading
@@ -48,6 +51,15 @@ _WATCH_READ_CAP = 64 * 1024  # bytes read from a watched file per poll
 _FINISHED_TAIL_CHARS = 1500  # output tail carried by a "finished" item
 _SWEEP_S = 5.0               # how often aged held digests are checked
 _REAP_DONE_S = 900.0         # a finished source is forgotten this long after its item
+# A stream monitor: the command stays running and each line it prints is an output.
+_STREAM_SETTLE_S = 0.05      # a line waits this long, so a burst printed together is one item
+_STREAM_INTERVAL = 1.0       # default spacing between items while lines keep arriving
+_STREAM_MIN_INTERVAL = 0.2
+_STREAM_RESTART_MIN_S = 1.0  # delay before restarting a command that exited; doubles to the max
+_STREAM_RESTART_MAX_S = 60.0
+_STREAM_HEALTHY_S = 30.0     # a run this long counts as working (resets the delay)
+_STREAM_QUICK_EXITS = 5      # this many short runs in a row: tell the agent, once
+_STREAM_ERR_TAIL = 500       # characters of standard error quoted in that item
 
 # Harness configuration (agent.py calls configure(); the defaults stand alone).
 _CFG = {"session_events": True, "gate": _gate.config_from(None), "judge": None}
@@ -113,8 +125,10 @@ def _run_once(command, timeout, register=None):
 
 
 class _Monitor:
-    def __init__(self, label, command, interval, cmd_timeout, prefix, dedup, path=None):
+    def __init__(self, label, command, interval, cmd_timeout, prefix, dedup, path=None,
+                 stream=False):
         self.label = label
+        self.stream = stream                  # the command stays running; a line is an output
         self.command = command
         self.path = path                      # a watched file instead of a command
         self.interval = interval
@@ -127,7 +141,8 @@ class _Monitor:
         self._proc = None                     # live Popen while a poll runs
         self._proc_lock = threading.Lock()
         self._thread = threading.Thread(
-            target=self._run, name=f"monitor:{label}", daemon=True)
+            target=self._run_stream if stream else self._run,
+            name=f"monitor:{label}", daemon=True)
 
     def start(self):
         self._thread.start()
@@ -184,6 +199,140 @@ class _Monitor:
                 _BUS.emit(self.label, out, prefix=self.prefix)
             # Interruptible sleep — returns immediately when stop() is called.
             self._stop.wait(self.interval)
+
+
+    # ── stream: one long-running command, a line at a time ──────────────────────
+    def _run_stream(self):
+        """Keep the command running. One that exits is restarted after a delay that
+        doubles up to a minute; after several short runs in a row the agent is told once
+        (a monitor that died silently is an agent that hears nothing), and once more when
+        the command next stays up."""
+        delay, quick = _STREAM_RESTART_MIN_S, 0
+        self._told_down = False
+        while not self._stop.is_set():
+            began = time.monotonic()
+            code, err = self._stream_once()
+            if self._stop.is_set():
+                break
+            if time.monotonic() - began >= _STREAM_HEALTHY_S:
+                delay, quick = _STREAM_RESTART_MIN_S, 0
+            else:
+                quick += 1
+            _log.debug("stream monitor %s: command exited (%s)", self.label, code)
+            if quick >= _STREAM_QUICK_EXITS and not self._told_down:
+                self._told_down = True
+                tail = f" Its standard error ended: {err}" if err else ""
+                self._notice(f"the stream command keeps exiting (exit {code}), so nothing "
+                             f"is arriving from this monitor. It is retried every "
+                             f"{_STREAM_RESTART_MAX_S:g} s at most.{tail}")
+            self._stop.wait(delay)
+            delay = min(delay * 2, _STREAM_RESTART_MAX_S)
+
+    def _notice(self, text):
+        """A line about the monitor itself: straight to the queue, never through the gate
+        (a quiet pattern or a brief must not be able to hold it back)."""
+        _BUS._put(self.prefix + text, source=_BUS.source(self.label), count=False)
+
+    def _stream_once(self):
+        """One run of the command. Returns (exit code or None, tail of standard error)."""
+        err_tail = collections.deque(maxlen=20)
+        try:
+            p = subprocess.Popen(["bash", "-c", self.command], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 start_new_session=True,
+                                 env=dict(os.environ, PYTHONUNBUFFERED="1"))
+        except Exception as e:  # noqa: BLE001 — a monitor never raises into the agent
+            _log.debug("stream monitor %s: could not start: %s", self.label, e)
+            return None, str(e)
+        self._register(p)
+
+        def _drain_err():
+            try:
+                for raw in p.stderr:
+                    err_tail.append(raw.decode("utf-8", errors="replace"))
+            except Exception:  # noqa: BLE001
+                pass
+        threading.Thread(target=_drain_err, name=f"monitor:{self.label}:err",
+                         daemon=True).start()
+
+        began = time.monotonic()
+        fd = p.stdout.fileno()
+        buf, lines, chars, dropped = b"", [], 0, 0
+        first_at, last_sent = None, float("-inf")
+
+        def _take(data):
+            nonlocal buf, chars, dropped, first_at
+            buf += data
+            *whole, buf = buf.split(b"\n")
+            for raw in whole:
+                line = raw.decode("utf-8", errors="replace").rstrip("\r")
+                if not line.strip():
+                    continue
+                if chars > _MAX_OUTPUT_CHARS:
+                    dropped += 1              # over the cap: counted, not kept
+                    continue
+                lines.append(line)
+                chars += len(line) + 1
+                if first_at is None:
+                    first_at = time.monotonic()
+
+        def _send():
+            nonlocal lines, chars, dropped, first_at, last_sent
+            out = "\n".join(lines)
+            if len(out) > _MAX_OUTPUT_CHARS:
+                out = out[:_MAX_OUTPUT_CHARS] + "\n…[truncated]"
+            if dropped:
+                out += f"\n[{dropped} more line{'s' if dropped != 1 else ''} dropped]"
+            lines, chars, dropped, first_at = [], 0, 0, None
+            last_sent = time.monotonic()
+            if out and not (self.dedup and out == self._last):
+                self._last = out
+                _BUS.emit(self.label, out, prefix=self.prefix)
+
+        try:
+            os.set_blocking(fd, False)
+            while not self._stop.is_set():
+                now = time.monotonic()
+                # A waiting line goes once it has settled AND the spacing since the last
+                # item has passed: at once after a quiet spell, paced under a flood.
+                due = (max(first_at + _STREAM_SETTLE_S, last_sent + self.interval)
+                       if first_at is not None else None)
+                timeout = 0.5 if due is None else max(0.0, min(0.5, due - now))
+                ready, _, _ = select.select([fd], [], [], timeout)
+                if ready:
+                    try:
+                        data = os.read(fd, 65536)
+                    except BlockingIOError:
+                        data = None
+                    if data == b"":           # the command closed its output
+                        if buf.strip():
+                            _take(b"\n")      # a last line with no newline still counts
+                        if lines:
+                            _send()
+                        break
+                    if data:
+                        _take(data)
+                if first_at is not None and time.monotonic() >= max(
+                        first_at + _STREAM_SETTLE_S, last_sent + self.interval):
+                    _send()
+                if self._told_down and time.monotonic() - began >= _STREAM_HEALTHY_S:
+                    self._told_down = False
+                    self._notice("the stream command is running again.")
+        except Exception:  # noqa: BLE001
+            _log.debug("stream monitor %s", self.label, exc_info=True)
+        finally:
+            try:
+                p.wait(timeout=1)
+            except Exception:  # noqa: BLE001
+                pass
+            _kill_group(p)                    # whatever it left behind goes with it
+            self._register(None)
+            for pipe in (p.stdout, p.stderr):
+                try:
+                    pipe.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        return p.returncode, "".join(err_tail).strip()[-_STREAM_ERR_TAIL:]
 
 
 class Source:
@@ -550,8 +699,9 @@ class _Bus:
         return {"items": items, "elapsed": time.monotonic() - start,
                 "interrupted": interrupted, "reason": reason, "bypass": bypassed}
 
-    def arm(self, label, command, interval=_DEFAULT_INTERVAL, cmd_timeout=None,
-            prefix="", dedup=True, persist=False, path=None, brief="", bypass="", quiet=""):
+    def arm(self, label, command, interval=None, cmd_timeout=None,
+            prefix="", dedup=True, persist=False, path=None, brief="", bypass="", quiet="",
+            stream=False):
         label = str(label or "").strip()
         command = str(command or "").strip()
         path = str(path or "").strip() or None
@@ -559,11 +709,20 @@ class _Bus:
             return {"ok": False, "error": "label required"}
         if not command and not path:
             return {"ok": False, "error": "command (or path) required"}
+        stream = bool(stream)
+        if stream and not command:
+            return {"ok": False, "error": "stream needs a command (a watched file is polled)"}
+        if stream and os.name != "posix":
+            return {"ok": False, "error": "stream monitors need a POSIX system"}
+        # For a stream the interval is the spacing between items while lines keep
+        # arriving, not a poll period: a line after a quiet spell goes at once.
+        default, floor = ((_STREAM_INTERVAL, _STREAM_MIN_INTERVAL) if stream
+                          else (_DEFAULT_INTERVAL, _MIN_INTERVAL))
         try:
-            interval = float(interval)
+            interval = float(interval) if interval is not None else default
         except Exception:
-            interval = _DEFAULT_INTERVAL
-        interval = max(_MIN_INTERVAL, interval)
+            interval = default
+        interval = max(floor, interval)
         try:
             cmd_timeout = float(cmd_timeout) if cmd_timeout is not None else min(10.0, interval)
         except Exception:
@@ -576,7 +735,8 @@ class _Bus:
                 return {"ok": False, "error": f"too many monitors (max {_MAX_MONITORS})"}
             if existing is not None:
                 existing.stop()   # replace: stop the old one, start a fresh one
-            m = _Monitor(label, command, interval, cmd_timeout, prefix, bool(dedup), path=path)
+            m = _Monitor(label, command, interval, cmd_timeout, prefix, bool(dedup), path=path,
+                         stream=stream and not path)
             self._monitors[label] = m
             old_src = self._sources.get(label)
             src = Source(label, "watch" if path else "monitor",
@@ -597,12 +757,14 @@ class _Bus:
                             "prefix": prefix, "dedup": bool(dedup),
                             "brief": str(brief or ""), "bypass": str(bypass or ""),
                             "quiet": str(quiet or "")}
+            if stream:
+                specs[label]["stream"] = True
             _save_persisted(specs)
         elif label in specs:
             specs.pop(label)
             _save_persisted(specs)
         return {"ok": True, "label": label, "interval": interval, "gated": self._sources[label].gated,
-                "replaced": existing is not None, "persisted": bool(persist)}
+                "stream": stream, "replaced": existing is not None, "persisted": bool(persist)}
 
     def restore_persisted(self):
         """Re-arm every saved persistent monitor. Returns the labels armed."""
@@ -610,7 +772,8 @@ class _Bus:
         for label, sp in _load_persisted().items():
             if not isinstance(sp, dict) or label in self._monitors:
                 continue
-            r = self.arm(label, sp.get("command"), interval=sp.get("interval", _DEFAULT_INTERVAL),
+            r = self.arm(label, sp.get("command"), interval=sp.get("interval"),
+                         stream=bool(sp.get("stream")),
                          prefix=sp.get("prefix", ""), dedup=sp.get("dedup", True), persist=True,
                          path=sp.get("path"), brief=sp.get("brief", ""),
                          bypass=sp.get("bypass", ""), quiet=sp.get("quiet", ""))
@@ -634,6 +797,7 @@ class _Bus:
     def list_active(self):
         with self._lock:
             return [{"label": m.label, "command": m.command or m.path, "interval": m.interval,
+                     "stream": m.stream,
                      "gated": bool(self._sources.get(m.label) and self._sources[m.label].gated)}
                     for m in self._monitors.values()]
 
