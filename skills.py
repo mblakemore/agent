@@ -40,7 +40,7 @@ _log = logging.getLogger("agent")
 DEFAULTS = {
     "dirs": [],                 # extra directories of <name>/SKILL.md
     "catalog": [],              # registered documents: {name, path, description, keywords?}
-    "max_chars": 20000,         # a bigger file is not a skill (and must never spill)
+    "max_chars": 20000,         # a bigger file loads cut to this (a load must never spill)
     "max_loaded_tokens": 12000, # loads past this are refused with a notice
     "pick": "off",              # "start" | "always"
     "pick_on_events": False,    # "always" also judges delivered bus items
@@ -84,9 +84,10 @@ _cwd = None
 
 class Skill:
     __slots__ = ("name", "path", "dir", "description", "keywords", "hidden", "body",
-                 "registered", "tokens")
+                 "registered", "tokens", "cut", "front")
 
-    def __init__(self, name, path, description, body, keywords=(), hidden=False, registered=False):
+    def __init__(self, name, path, description, body, keywords=(), hidden=False, registered=False,
+                 front=0):
         self.name = name
         self.path = path
         self.dir = os.path.dirname(path)
@@ -95,6 +96,8 @@ class Skill:
         self.hidden = bool(hidden)
         self.body = body
         self.registered = registered
+        self.front = front   # lines of frontmatter before the body, for line numbers in the file
+        self.cut = None   # (lines in the file, chars in the file) when only the start is loaded
         self.tokens = _tokens(self.render())
 
     @property
@@ -104,13 +107,40 @@ class Skill:
     def header(self):
         rel = _display_path(self.path)
         n = f"{self.lines} line" + ("" if self.lines == 1 else "s")
+        if self.cut:
+            n = f"the first {self.lines} of {self.cut[0]} lines"
         if self.registered:
             return f"[skill: {self.name} ({rel}), {n}]"
         return (f"[skill: {self.name} ({rel}), {n} — files beside it "
                 f"resolve against {_display_path(self.dir)}]")
 
     def render(self):
-        return self.header() + "\n" + self.body.rstrip("\n") + "\n"
+        return self.header() + "\n" + self.body.rstrip("\n") + "\n" + self.cut_notice()
+
+    def cut_notice(self):
+        if not self.cut:
+            return ""
+        return (f"[skill {self.name} is cut here: the file is {self.cut[1]} chars and a skill loads at "
+                f"most {CFG['max_chars']} (skills.max_chars). Read the rest in "
+                f"{_display_path(self.path)} from line {self.front + self.lines + 1}, and shorten the file.]\n")
+
+    def cut_to(self, cap):
+        """Keep the start of a body that is over `cap` when rendered, ending on a whole
+        line where there is one. False when not even the header and the notice fit."""
+        whole, lines, chars = self.body, self.lines, len(self.body)
+        self.cut = (lines, chars)
+        room = cap - len(self.header()) - len(self.cut_notice()) - 2
+        if room < 1:
+            self.cut = None
+            return False
+        kept = whole[:room]
+        if "\n" in kept:
+            kept = kept[:kept.rindex("\n") + 1]
+        self.body = kept
+        while len(self.render()) > cap and self.body:   # the header's line count changed its length
+            self.body = self.body[:-1]
+        self.tokens = _tokens(self.render())
+        return bool(self.body.strip())
 
     def short(self):
         return _first_clause(self.description, _CATALOG_DESC_CHARS)
@@ -231,7 +261,7 @@ def _from_skill_file(path, dirname, log):
     if isinstance(keywords, str):
         keywords = [k for k in re.split(r"[,\n]", keywords)]
     hidden = str(meta.get("disable-model-invocation", "")).strip().lower() in ("true", "yes", "1")
-    return _checked(Skill(name, path, description, body, keywords, hidden), log)
+    return _checked(Skill(name, path, description, body, keywords, hidden, front=_front_lines(text, body)), log)
 
 
 def _from_registered(entry, log):
@@ -251,7 +281,12 @@ def _from_registered(entry, log):
     if not isinstance(keywords, list):
         keywords = []
     hidden = bool(entry.get("disable-model-invocation", False))
-    return _checked(Skill(name, full, description, body, keywords, hidden, registered=True), log)
+    return _checked(Skill(name, full, description, body, keywords, hidden, registered=True,
+                          front=_front_lines(text, body)), log)
+
+
+def _front_lines(text, body):
+    return text.count("\n", 0, len(text) - len(body)) if text.endswith(body) else 0
 
 
 def _checked(skill, log):
@@ -262,11 +297,15 @@ def _checked(skill, log):
     if not skill.body.strip():
         log.warning("skills: %s is empty; skipped", _display_path(skill.path))
         return None
-    if len(skill.render()) > CFG["max_chars"]:
-        log.warning("skills: %s is %d chars, over skills.max_chars (%d): a skill is a few "
-                    "thousand tokens of instructions, not a manual; skipped",
-                    _display_path(skill.path), len(skill.render()), CFG["max_chars"])
-        return None
+    size = len(skill.render())
+    if size > CFG["max_chars"]:
+        if not skill.cut_to(CFG["max_chars"]):
+            log.warning("skills: %s is %d chars and skills.max_chars (%d) has no room for any of "
+                        "it; skipped", _display_path(skill.path), size, CFG["max_chars"])
+            return None
+        log.warning("skills: %s is %d chars, over skills.max_chars (%d): it loads cut after line "
+                    "%d of %d, with a note to read the rest from the file. Shorten or split it.",
+                    _display_path(skill.path), size, CFG["max_chars"], skill.lines, skill.cut[0])
     return skill
 
 

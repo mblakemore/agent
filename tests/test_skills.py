@@ -166,16 +166,44 @@ def test_frontmatter_parsing_handles_quotes_lists_and_missing_blocks():
     assert skills.parse_frontmatter("---\nnot closed\n") == ({}, "---\nnot closed\n")
 
 
-def test_a_skill_without_a_description_or_over_the_cap_is_skipped(tmp_path, caplog):
+def test_a_skill_without_a_description_is_skipped(tmp_path, caplog):
     (tmp_path / ".agent" / "skills" / "bare").mkdir(parents=True)
     (tmp_path / ".agent" / "skills" / "bare" / "SKILL.md").write_text("no frontmatter\n")
-    (tmp_path / ".agent" / "skills" / "big").mkdir(parents=True)
-    (tmp_path / ".agent" / "skills" / "big" / "SKILL.md").write_text(
-        "---\ndescription: too big\n---\n" + "x" * 30000)
     skills.configure({}, cwd=str(tmp_path))
     with caplog.at_level(logging.WARNING, logger="agent"):
         assert skills.discover(cwd=str(tmp_path), log=logging.getLogger("agent")) == []
-    assert "has no description" in caplog.text and "over skills.max_chars" in caplog.text
+    assert "has no description" in caplog.text
+
+
+def test_a_skill_over_the_cap_still_loads_cut_on_a_line_with_where_to_read_the_rest(tmp_path, caplog):
+    (tmp_path / ".agent" / "skills" / "big").mkdir(parents=True)
+    body = "".join(f"rule {i}: " + "x" * 90 + "\n" for i in range(300))   # 30 000 chars
+    (tmp_path / ".agent" / "skills" / "big" / "SKILL.md").write_text("---\ndescription: grew\n---\n" + body)
+    skills.configure({}, cwd=str(tmp_path))
+    with caplog.at_level(logging.WARNING, logger="agent"):
+        assert skills.discover(cwd=str(tmp_path), log=logging.getLogger("agent")) == ["big"]
+    assert "over skills.max_chars" in caplog.text and "skipped" not in caplog.text
+    text = skills.load_text(["big"])
+    assert len(text) <= 20000 and skills.is_loaded("big")
+    head, *lines, notice = text.rstrip("\n").split("\n")
+    kept = len(lines)
+    assert 150 < kept < 300 and lines == body.split("\n")[:kept]          # whole lines, from the start
+    assert f"the first {kept} of 300 lines" in head and head.startswith("[skill: big (")
+    assert "is cut here" in notice and f"from line {kept + 4}" in notice   # three lines of frontmatter and "SKILL.md" in notice
+    assert skills.SKILLS["big"].tokens == skills._tokens(text)
+
+
+def test_a_skill_of_one_long_line_is_cut_inside_it_and_a_cap_with_no_room_skips(tmp_path, caplog):
+    (tmp_path / "one.md").write_text("y" * 30000)
+    skills.configure({"catalog": [{"name": "one", "path": "one.md", "description": "d"}]}, cwd=str(tmp_path))
+    assert skills.discover(cwd=str(tmp_path), log=logging.getLogger("agent")) == ["one"]
+    text = skills.load_text(["one"])
+    assert len(text) <= 20000 and "y" * 15000 in text and "from line 2" in text
+    skills.configure({"max_chars": 100, "catalog": [{"name": "one", "path": "one.md", "description": "d"}]},
+                     cwd=str(tmp_path))
+    with caplog.at_level(logging.WARNING, logger="agent"):
+        assert skills.discover(cwd=str(tmp_path), log=logging.getLogger("agent")) == []
+    assert "no room" in caplog.text
 
 
 def test_a_duplicate_name_keeps_the_first_and_warns(tmp_path, caplog):
