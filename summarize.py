@@ -37,6 +37,8 @@ DEPS = {
     "cache_collapse_frac": lambda: 0.0,
     "prompt_caching_backend": lambda: None,
     "cicd_facts": lambda: (None, None, None, None, None),   # worktree, edited files, issue, PR, branch
+    "phase": lambda *a, **k: None,              # phase hooks (summary_start/summary_end); never raises
+    "turn_id": lambda: "",                      # the id of the turn running now, "" between turns
 }
 SUMMARY_THRESHOLD = 5       # messages out of the window before a summary is due
 SUMMARY_MAX_CHARS = 4000    # a longer summary is condensed
@@ -186,12 +188,36 @@ def summary_request(prompt, base_url=None, model=None, **kwargs):
         raise e
 
 
-def condense_summary(text, log=None, quiet=False):
+def _phase(name, **info):
+    """Fire a phase hook through the configured dep; a broken hook never breaks a summary."""
+    try:
+        DEPS["phase"](name, **info)
+    except Exception:
+        pass
+
+
+def condense_summary(text, log=None, quiet=False, hooks=True):
     """Re-summarize if text exceeds the character cap. Preserves all info.
     `quiet` skips the notices: the worker thread condenses its own result there,
-    and nothing on the main thread is waiting for it."""
+    and nothing on the main thread is waiting for it. When not quiet the condense is
+    a blocking phase of its own (summary_start/summary_end, kind=condense), unless
+    `hooks` is False because the caller's own pair already covers it."""
     if len(text) <= SUMMARY_MAX_CHARS:
         return text
+    if quiet or not hooks:
+        return _condense_summary(text, log, quiet)
+    _phase("summary_start", kind="condense", blocking=True, messages=0)
+    t0, ok = time.monotonic(), False
+    try:
+        out = _condense_summary(text, log, quiet)
+        ok = True
+        return out
+    finally:
+        _phase("summary_end", kind="condense", blocking=True, messages=0,
+               elapsed_s=time.monotonic() - t0, ok=ok)
+
+
+def _condense_summary(text, log, quiet):
     if log:
         log.info("Summary too long (%d chars, limit %d) — condensing", len(text), SUMMARY_MAX_CHARS)
     if not quiet:
@@ -538,8 +564,11 @@ class AsyncSummarizer:
             self._running = True
 
         msgs = deepcopy(messages_snapshot)
+        turn = DEPS["turn_id"]() if kind != "idle" else ""
 
         def _worker():
+            t0, ok = time.monotonic(), False
+            _phase("summary_start", turn=turn, kind=kind, blocking=False, messages=len(msgs))
             try:
                 prompt = build_summary_prompt(old_summary_text, msgs)
                 # Try dedicated endpoint, fall back to main model.
@@ -561,11 +590,14 @@ class AsyncSummarizer:
                     self._pending_result = result
                     self._pending_up_to = up_to_idx
                     self._pending_kind = kind
+                ok = True
             except Exception as e:
                 self._log.error("Async summary failed: %s", e)
             finally:
                 with self._lock:
                     self._running = False
+                _phase("summary_end", turn=turn, kind=kind, blocking=False, messages=len(msgs),
+                       elapsed_s=time.monotonic() - t0, ok=ok)
 
         self._thread = threading.Thread(target=_worker, daemon=True)
         self._thread.start()
@@ -651,8 +683,15 @@ def maybe_resummarize(conversation_history, summary_state, oldest_idx, log, forc
         return False
 
     DEPS["emit"]("on_summary_start", len(new_messages))
-    summary = generate_summary(summary_state["text"], new_messages, log)
-    summary_state["text"] = condense_summary(summary, log)
+    _phase("summary_start", kind="sync", blocking=True, messages=len(new_messages))
+    t0, ok = time.monotonic(), False
+    try:
+        summary = generate_summary(summary_state["text"], new_messages, log)
+        summary_state["text"] = condense_summary(summary, log, hooks=False)
+        ok = True
+    finally:
+        _phase("summary_end", kind="sync", blocking=True, messages=len(new_messages),
+               elapsed_s=time.monotonic() - t0, ok=ok)
     summary_state["up_to"] = oldest_idx
     summary_state["_lead_changed"] = True   # see AsyncSummarizer.harvest
     DEPS["emit"]("on_summary_done")
@@ -689,7 +728,12 @@ def fold_summary_at_head_move(conversation_history, summary_state, oldest_idx, l
     if running and wait_s > 0:
         DEPS["emit"]("on_notice", "info", f"[summary: waiting up to {wait_s:g}s]")
         t0 = time.monotonic()
-        summarizer.drain(timeout=wait_s)
+        _phase("summary_start", kind="wait", blocking=True, messages=0)
+        try:
+            summarizer.drain(timeout=wait_s)
+        finally:
+            _phase("summary_end", kind="wait", blocking=True, messages=0,
+                   elapsed_s=time.monotonic() - t0, ok=not summarizer.is_running)
         if summarizer.harvest(summary_state):
             changed = True
             if oldest_idx - summary_state["up_to"] <= 0:

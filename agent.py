@@ -61,6 +61,7 @@ def _git_short_sha() -> str:
         return ""
 
 
+import collections
 import gc
 import hashlib
 import json
@@ -1198,7 +1199,9 @@ if _FIRST_LOAD:
         cache_lifetimes=lambda: _cache_lifetimes(),
         cache_collapse_frac=lambda: _cache_collapse_frac(),
         prompt_caching_backend=lambda: _prompt_caching_backend(),
-        cicd_facts=_cicd.facts)
+        cicd_facts=_cicd.facts,
+        phase=lambda *a, **k: _run_phase_hooks(*a, **k),
+        turn_id=lambda: _current_turn_id())
 # The old names, for readers. The loop reads the live knobs through _summ: a /setup
 # update changes them there.
 _SUMMARY_THRESHOLD, _SUMMARY_MAX_CHARS = _summ.SUMMARY_THRESHOLD, _summ.SUMMARY_MAX_CHARS
@@ -4418,35 +4421,148 @@ def _write_cycle_status(phase, result=None, turn=None, committed=None):
         pass
 
 
-def _run_turn_hooks(event):
-    """Run the shell commands configured under preferences.turn_hooks[event].
+# preferences.turn_hooks: shell commands around a turn and its phases. `start` and `end`
+# run synchronously (a deployment may rely on start having finished before the turn);
+# every other phase goes on one ordered queue served by one daemon thread, so the loop
+# never waits on a hook. Each command gets 5 s; output is discarded; nothing raises.
+# The environment carries generic facts only (AGENT_HOOK_*, AGENT_TURN_ID): never message
+# text, tool arguments, paths or config values.
+_TURN_HOOK_PHASES = ("start", "end", "summary_start", "summary_end", "tool_start", "tool_end")
+_TURN_HOOK_TIMEOUT_S = 5
+_PHASE_HOOK_QUEUE_MAX = 32
+_TURN_COUNTER = [0]
+_CURRENT_TURN_ID = ""
+_PHASE_HOOKS = {"queue": None, "cond": threading.Condition(), "thread": None}
+_HOOK_TOOL_NAME_RE = re.compile(r"[^A-Za-z0-9_.:-]")
+
+
+def _turn_hook_commands(phase):
+    """The commands configured for a phase, as a list of strings (anything else ignored)."""
+    try:
+        hooks = _config.get("preferences", {}).get("turn_hooks") or {}
+        if not isinstance(hooks, dict):
+            return []
+        commands = hooks.get(phase) or []
+        if isinstance(commands, str):
+            commands = [commands]
+        if not isinstance(commands, list):
+            return []
+        return [c for c in commands if isinstance(c, str) and c.strip()]
+    except Exception:
+        return []
+
+
+def _turn_hook_env(phase, turn=None, **info):
+    """os.environ plus the generic AGENT_HOOK_* facts for one hook call. Unknown keys are dropped."""
+    env = dict(os.environ)
+    env["AGENT_HOOK_PHASE"] = str(phase)
+    env["AGENT_TURN_ID"] = _CURRENT_TURN_ID if turn is None else str(turn)
+    def _flag(v):
+        return "1" if v else "0"
+    if "messages" in info:
+        try:
+            env["AGENT_HOOK_MESSAGES"] = str(max(0, int(info["messages"])))
+        except (TypeError, ValueError):
+            pass
+    if info.get("kind") is not None:
+        env["AGENT_HOOK_KIND"] = _HOOK_TOOL_NAME_RE.sub("", str(info["kind"]))[:32]
+    if "blocking" in info:
+        env["AGENT_HOOK_BLOCKING"] = _flag(info["blocking"])
+    if "elapsed_s" in info:
+        try:
+            env["AGENT_HOOK_ELAPSED_S"] = "%.2f" % max(0.0, float(info["elapsed_s"]))
+        except (TypeError, ValueError):
+            pass
+    if "ok" in info:
+        env["AGENT_HOOK_OK"] = _flag(info["ok"])
+    if info.get("tool") is not None:
+        env["AGENT_HOOK_TOOL"] = _HOOK_TOOL_NAME_RE.sub("", str(info["tool"]))[:64]
+    return env
+
+
+def _run_hook_commands(commands, env):
+    for command in commands:
+        try:
+            subprocess.run(command, shell=True, timeout=_TURN_HOOK_TIMEOUT_S, capture_output=True,
+                           stdin=subprocess.DEVNULL, env=env)
+        except Exception:
+            pass
+
+
+def _run_turn_hooks(event, **info):
+    """Run the shell commands configured under preferences.turn_hooks[event], synchronously.
 
     event is "start" or "end". A deployment that shows status (status dots that
     call a script telling an avatar server whether the agent is thinking) used to
     hang this on Claude Code's UserPromptSubmit and Stop hooks; this is the
     same thing for agent.py. Each command gets 5 s, output is discarded, and
     nothing here may raise into the loop: a broken indicator must never stop a
-    turn. Commands run in the working directory, like the agent's own tools."""
+    turn. Commands run in the working directory, like the agent's own tools, with
+    AGENT_HOOK_PHASE and AGENT_TURN_ID in the environment (see _turn_hook_env)."""
     try:
-        commands = (_config.get("preferences", {}).get("turn_hooks") or {}).get(event) or []
-        if isinstance(commands, str):
-            commands = [commands]
-        for command in commands:
-            try:
-                subprocess.run(command, shell=True, timeout=5, capture_output=True,
-                               stdin=subprocess.DEVNULL)
-            except Exception:
-                pass
+        commands = _turn_hook_commands(event)
+        if commands:
+            _run_hook_commands(commands, _turn_hook_env(event, **info))
     except Exception:
         pass
+
+
+def _phase_hook_worker():
+    st = _PHASE_HOOKS
+    while True:
+        try:
+            with st["cond"]:
+                while not st["queue"]:
+                    st["cond"].wait()
+                commands, env = st["queue"].popleft()
+            _run_hook_commands(commands, env)
+        except Exception:
+            pass
+
+
+def _run_phase_hooks(phase, turn=None, **info):
+    """Queue the commands configured under preferences.turn_hooks[phase] (summary_start,
+    summary_end, tool_start, tool_end, ...) and return at once. One daemon thread runs the
+    queue in order, so a phase's end never runs before its start. The environment is
+    taken now, so a hook sees the turn it belongs to. More than 32 waiting drops the
+    oldest. Never raises; a phase with nothing configured costs one dict lookup."""
+    try:
+        if phase in ("start", "end"):
+            _run_turn_hooks(phase, turn=turn, **info)
+            return
+        commands = _turn_hook_commands(phase)
+        if not commands:
+            return
+        item = (commands, _turn_hook_env(phase, turn=turn, **info))
+        st = _PHASE_HOOKS
+        with st["cond"]:
+            if st["queue"] is None:
+                st["queue"] = collections.deque()
+            while len(st["queue"]) >= _PHASE_HOOK_QUEUE_MAX:
+                st["queue"].popleft()
+                logging.getLogger("agent").debug("turn_hooks: phase queue full, oldest hook dropped")
+            st["queue"].append(item)
+            if st["thread"] is None or not st["thread"].is_alive():
+                st["thread"] = threading.Thread(target=_phase_hook_worker, name="turn-hooks", daemon=True)
+                st["thread"].start()
+            st["cond"].notify()
+    except Exception:
+        pass
+
+
+def _current_turn_id():
+    return _CURRENT_TURN_ID
 
 
 def run_agent_single(*args, **kwargs):
     """Thin wrapper: stamp cycle_status.json running->terminal around the real
     loop so a harness has a done-signal independent of terminal scrollback.
     Also fires the configured turn_hooks (see _run_turn_hooks)."""
+    global _CURRENT_TURN_ID
     _write_cycle_status("running")
-    _run_turn_hooks("start")
+    _TURN_COUNTER[0] += 1
+    _CURRENT_TURN_ID = turn_id = "%d-%d" % (os.getpid(), _TURN_COUNTER[0])
+    _run_turn_hooks("start", turn=turn_id)
     _cache_keepalive_disarm()
     _summ.summary_idle_disarm()
     try:
@@ -4457,7 +4573,8 @@ def run_agent_single(*args, **kwargs):
         _write_cycle_status("complete", result=f"exception:{type(e).__name__}")
         raise
     finally:
-        _run_turn_hooks("end")
+        _run_turn_hooks("end", turn=turn_id)
+        _CURRENT_TURN_ID = ""
         try:
             _log = args[3] if len(args) > 3 else kwargs.get("log")
             if _log is not None:
@@ -6891,6 +7008,15 @@ class _Run:
         detectors on it. Returns None, the run's result, or _BREAK to end this turn's batch."""
         if not self._parse_call(tool_call):
             return None
+        tool_name = self.func_name
+        _run_phase_hooks("tool_start", tool=tool_name)
+        try:
+            return self._dispatch_parsed_call()
+        finally:
+            _run_phase_hooks("tool_end", tool=tool_name)
+
+    def _dispatch_parsed_call(self):
+        """The rest of _dispatch_call, once the call parsed (tool_start/tool_end hooks around it)."""
         self.log.debug("TOOL CALL: %s(%s) [id=%s]", self.func_name, json.dumps(self.func_args), self.tool_id)
         telemetry.record_tool_call(self.func_name)
 
