@@ -223,6 +223,27 @@ def _check_write_confinement(path, p):
     # return None
 
 
+_BINARY_SNIFF_BYTES = 8192
+
+
+def _binary_refusal(path, p):
+    """An error for a file that is not text (a NUL byte in its first 8 KB, or a PDF),
+    else None. Reading one as UTF-8 returns pages of replacement characters that the
+    spill then stores and excerpts back to the model."""
+    try:
+        with open(p, 'rb') as f:
+            head = f.read(_BINARY_SNIFF_BYTES)
+    except OSError:
+        return None  # let the text open below report the real error
+    if head.startswith(b'%PDF-'):
+        return f"Error: '{path}' is a PDF; read_file reads text. Use read_pdf for PDFs."
+    if b'\x00' in head:
+        size = p.stat().st_size
+        return (f"Error: '{path}' is a binary file ({size} bytes); read_file reads text. "
+                f"Use read_pdf for PDFs.")
+    return None
+
+
 def _read(path, start_line, end_line):
     p = Path(path)
     if p.name in _BLOCKED_FILENAMES:
@@ -251,6 +272,10 @@ def _read(path, start_line, end_line):
         return f"Error: start_line must be >= 1 (got {start_line})"
     if end_line > 0 and start_line > 0 and start_line > end_line:
         return f"Error: start_line ({start_line}) > end_line ({end_line})"
+
+    _bin = _binary_refusal(path, p)
+    if _bin:
+        return _bin
 
     with open(p, 'r', encoding='utf-8', errors='replace') as f:
         s = max(1, start_line) if start_line > 0 else 1
