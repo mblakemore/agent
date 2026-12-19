@@ -1570,6 +1570,7 @@ def _calculate_retry_delay(attempt):
 # existing tests and callers.
 from llm_backend import BedrockBudgetExceeded, ConfigError, ContextOverflowError
 from anthropic_wire import THINKING_KEY as _THINKING_KEY
+from anthropic_wire import IMAGES_KEY as _IMAGES_KEY
 
 
 def _is_failover_error(e):
@@ -1755,11 +1756,12 @@ def _request_signature(messages, tools):
     """What the server could have cached for this request: a hash of the tool
     schemas and one hash per outgoing message. Pure. Local reasoning keys and the
     private `_`-prefixed bookkeeping (`_tokens`, `_note_turn`) never reach the wire,
-    so they are left out; the stored Anthropic thinking blocks are kept in."""
+    so they are left out; the stored Anthropic thinking blocks and tool-result
+    images (`_images`) are sent, so they are kept in."""
     def _h(obj):
         return hashlib.sha1(json.dumps(obj, sort_keys=True, default=str).encode("utf-8")).hexdigest()
     return (_h(tools), [_h({k: v for k, v in m.items()
-                            if k == _THINKING_KEY
+                            if k in (_THINKING_KEY, _IMAGES_KEY)
                             or (k not in _PREFIX_SIG_SKIP and not str(k).startswith("_"))})
                         for m in (messages or [])])
 
@@ -7356,6 +7358,7 @@ class _Run:
     def _gate_and_execute(self):
         """The gates (grace, phase, success check, CICD, unknown or unloaded tool), then the
         tool itself; result_str holds the answer. Returns the run's result on end_cycle."""
+        self._result_images = None
         # Cycle 24: pre-execute PRE-MERGE CHECK short-circuit.
         # When reviewer attempts `gh pr merge` without prior
         # `gh issue view`, block execution (the merge is irreversible
@@ -7470,7 +7473,11 @@ class _Run:
                 # long tool run.
                 check_cancelled()
                 _act.tool_started(self.func_name, self.func_args)
-                self.result_str = str(MAP_FN[self.func_name](**self.func_args))
+                _raw_result = MAP_FN[self.func_name](**self.func_args)
+                self.result_str = str(_raw_result)
+                # An ImageResult (read_file on an image) carries its pixels beside
+                # the text; _record_result stores them on the message as _images.
+                self._result_images = getattr(_raw_result, "images", None) or None
                 if self._alias_note:
                     self.result_str = self._alias_note + self.result_str
                 if self.func_name == "tool_search":
@@ -7785,12 +7792,19 @@ class _Run:
 
     def _record_result(self):
         """Append the tool result, compress repeats, track edit failures and CICD edits."""
-        self.conversation_history.append({
+        _msg = {
             "role": "tool",
             "tool_call_id": self.tool_id,
             "name": self.func_name,
             "content": self.result_str,
-        })
+        }
+        # Images ride on a side key so `content` stays a string for every other path
+        # (summariser, token count, spill, dedup); only anthropic_wire reads it.
+        _images = getattr(self, "_result_images", None)
+        if _images:
+            _msg[_IMAGES_KEY] = _images
+        self._result_images = None
+        self.conversation_history.append(_msg)
         if _prompt_caching_backend():
             # The sent window (from the cache head) must stay byte-identical:
             # gate on ITS pressure and never rewrite inside it. Below the head

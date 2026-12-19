@@ -151,8 +151,7 @@ def fn(
     if screenshot and screenshot_path:
         parts.append(f"\n=== Screenshot saved ===\n{screenshot_path}")
         parts.append(
-            "Read the screenshot with: file(action='read', path='<path above>') "
-            "to view it as an image."
+            "To see it, read_file the screenshot path above: the image is attached."
         )
 
     return "\n".join(parts)
@@ -170,8 +169,7 @@ definition = {
             "Use this to diagnose and verify browser-side rendering: WebGL shader "
             "compile errors appear in the console output, and the screenshot lets "
             "you visually confirm the result. "
-            "After calling this, read the screenshot path with the file tool to "
-            "view the image. "
+            "After calling this, read_file the screenshot path to see the image. "
             "The agent can iterate: check → read error → fix file → check again."
         ),
         "parameters": {

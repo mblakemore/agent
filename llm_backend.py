@@ -493,6 +493,19 @@ def _empty_tool_args_to_object(body):
     return body if fixed is None else {**body, "messages": fixed}
 
 
+def _drop_tool_images(body):
+    """A copy of a chat request without the `_images` side key on tool messages
+    (anthropic_wire.IMAGES_KEY): an OpenAI-compatible server ignores it, so its
+    base64 is only extra bytes. The text placeholder in `content` stays. Returns
+    ``body`` itself when no message carries images."""
+    msgs = body.get("messages") if isinstance(body, dict) else None
+    if not isinstance(msgs, list) or not any(isinstance(m, dict) and "_images" in m for m in msgs):
+        return body
+    return {**body, "messages": [{k: v for k, v in m.items() if k != "_images"}
+                                 if isinstance(m, dict) and "_images" in m else m
+                                 for m in msgs]}
+
+
 class LlamacppBackend:
     """Concrete backend for llama.cpp / OpenAI-compatible HTTP servers.
 
@@ -703,7 +716,7 @@ class LlamacppBackend:
 
         Raises ``ContextOverflowError`` after 3 consecutive 500s.
         """
-        json = _empty_tool_args_to_object(json)
+        json = _drop_tool_images(_empty_tool_args_to_object(json))
         if not self.stream_enabled:
             return self._nonstream_chat(log, json_body=json, timeout=timeout, **extra_kwargs)
 

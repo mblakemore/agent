@@ -225,16 +225,119 @@ def _check_write_confinement(path, p):
 
 _BINARY_SNIFF_BYTES = 8192
 
+# Images: read_file returns an ImageResult, a str (the short text the model and every
+# string-handling path see) carrying `.images`, which agent.py stores on the tool
+# message as `_images` and anthropic_wire sends as image blocks inside the tool_result.
+IMAGE_MAX_SIDE = 1568            # Anthropic's no-resize limit for the long side
+IMAGE_MAX_BYTES = 3_500_000      # Bedrock Converse allows about 3.75 MB per image
+_IMAGE_MAGIC = (
+    (b'\x89PNG\r\n\x1a\n', 'image/png'),
+    (b'\xff\xd8\xff', 'image/jpeg'),
+    (b'GIF87a', 'image/gif'),
+    (b'GIF89a', 'image/gif'),
+)
+
+
+class ImageResult(str):
+    """A tool result that is text plus images: [{"media_type", "data" (base64),
+    "width", "height"}]. Everything that treats the result as a string sees only
+    the text."""
+    images: list
+
+    def __new__(cls, text, images):
+        obj = super().__new__(cls, text)
+        obj.images = list(images)
+        return obj
+
+
+def _image_type(head):
+    for magic, media in _IMAGE_MAGIC:
+        if head.startswith(magic):
+            return media
+    if head[:4] == b'RIFF' and head[8:12] == b'WEBP':
+        return 'image/webp'
+    return None
+
+
+def _png_size(head):
+    if head.startswith(b'\x89PNG') and head[12:16] == b'IHDR':
+        return int.from_bytes(head[16:20], 'big'), int.from_bytes(head[20:24], 'big')
+    return None, None
+
+
+def _encode_image(raw, media):
+    """(bytes, media_type, (w, h), (orig_w, orig_h)) fitted to IMAGE_MAX_SIDE and
+    IMAGE_MAX_BYTES, or an error string. Without Pillow a small PNG/JPEG/GIF/WebP is
+    sent as it is."""
+    try:
+        from PIL import Image
+    except ImportError:
+        if len(raw) > IMAGE_MAX_BYTES:
+            return (f"image is {len(raw)} bytes, over the {IMAGE_MAX_BYTES} limit, and "
+                    f"Pillow is not installed to shrink it")
+        w, h = _png_size(raw[:32])
+        return raw, media, (w, h), (w, h)
+    import io
+    with Image.open(io.BytesIO(raw)) as im:
+        orig = im.size
+        im.load()
+        fits = max(orig) <= IMAGE_MAX_SIDE and len(raw) <= IMAGE_MAX_BYTES
+        if fits and media in ('image/png', 'image/jpeg') and not getattr(im, 'is_animated', False):
+            return raw, media, orig, orig
+        keep_png = media == 'image/png' or im.mode in ('RGBA', 'LA', 'P')
+        im = im.convert('RGBA' if keep_png else 'RGB')
+        im.thumbnail((IMAGE_MAX_SIDE, IMAGE_MAX_SIDE))
+        if keep_png:
+            buf = io.BytesIO()
+            im.save(buf, format='PNG', optimize=True)
+            if buf.tell() <= IMAGE_MAX_BYTES:
+                return buf.getvalue(), 'image/png', im.size, orig
+            bg = Image.new('RGB', im.size, (255, 255, 255))
+            bg.paste(im, mask=im.getchannel('A'))
+            im = bg
+        for quality in (85, 70, 50):
+            buf = io.BytesIO()
+            im.save(buf, format='JPEG', quality=quality)
+            if buf.tell() <= IMAGE_MAX_BYTES:
+                return buf.getvalue(), 'image/jpeg', im.size, orig
+    return f"image could not be shrunk under {IMAGE_MAX_BYTES} bytes"
+
+
+def _read_image(path, p, media):
+    """An ImageResult for an image file, or an error string."""
+    import base64
+    raw = p.read_bytes()
+    try:
+        enc = _encode_image(raw, media)
+    except Exception as e:
+        return f"Error: '{path}' looks like an image but could not be decoded: {e}"
+    if isinstance(enc, str):
+        return f"Error: '{path}': {enc}."
+    data, out_media, (w, h), (ow, oh) = enc
+    fmt = out_media.split('/')[1].upper()
+    dims = f"{w}x{h}" if w and h else "size unknown"
+    scaled = f", scaled from {ow}x{oh}" if (w, h) != (ow, oh) and ow else ""
+    text = (f"[image {p.name} {dims} {fmt}{scaled}, {len(data) // 1024} KB, attached; "
+            f"file is {len(raw) // 1024} KB]")
+    _accessed_files.add(str(p.resolve()))
+    return ImageResult(text, [{"media_type": out_media,
+                               "data": base64.b64encode(data).decode('ascii'),
+                               "width": w, "height": h}])
+
 
 def _binary_refusal(path, p):
-    """An error for a file that is not text (a NUL byte in its first 8 KB, or a PDF),
-    else None. Reading one as UTF-8 returns pages of replacement characters that the
-    spill then stores and excerpts back to the model."""
+    """For a file that is not text: an ImageResult for an image (PNG, JPEG, GIF,
+    WebP by magic bytes), an error for anything else binary (a NUL byte in its
+    first 8 KB, or a PDF); None for text. Reading binary as UTF-8 returns pages of
+    replacement characters that the spill then stores and excerpts back to the model."""
     try:
         with open(p, 'rb') as f:
             head = f.read(_BINARY_SNIFF_BYTES)
     except OSError:
         return None  # let the text open below report the real error
+    media = _image_type(head)
+    if media:
+        return _read_image(path, p, media)
     if head.startswith(b'%PDF-'):
         return f"Error: '{path}' is a PDF; read_file reads text. Use read_pdf for PDFs."
     if b'\x00' in head:
@@ -275,7 +378,7 @@ def _read(path, start_line, end_line):
 
     _bin = _binary_refusal(path, p)
     if _bin:
-        return _bin
+        return _bin  # an image (ImageResult) or a binary-file error
 
     with open(p, 'r', encoding='utf-8', errors='replace') as f:
         s = max(1, start_line) if start_line > 0 else 1

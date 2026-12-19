@@ -65,9 +65,26 @@ def count_tokens_from_message(msg: dict) -> int:
         import json
         total += count_tokens(json.dumps(msg["tool_calls"]))
 
+    for im in msg.get("_images") or []:   # anthropic_wire.IMAGES_KEY
+        total += count_image_tokens(im)
+
     res = max(1, total)
     msg["_tokens"] = res
     return res
+
+# Anthropic's vision estimate is width*height/750 tokens; a 1568 px long side
+# (the read_file cap) is about 1,600 tokens, used when the size is unknown.
+_IMAGE_TOKENS_UNKNOWN = 1600
+
+
+def count_image_tokens(image: dict) -> int:
+    """Estimated tokens for one attached image ({"width", "height", ...})."""
+    w = image.get("width") if isinstance(image, dict) else None
+    h = image.get("height") if isinstance(image, dict) else None
+    if isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0:
+        return max(1, (w * h) // 750)
+    return _IMAGE_TOKENS_UNKNOWN
+
 
 def count_tools_tokens(tools: list) -> int:
     """Count token overhead of tool schemas."""

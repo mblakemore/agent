@@ -30,6 +30,10 @@ from typing import Iterable
 # Assistant-message key carrying the raw Anthropic thinking blocks for a turn:
 # {"model": <model that produced them>, "blocks": [...]}. Other backends ignore it.
 THINKING_KEY = "_anthropic_thinking"
+# Tool-message key carrying images a tool returned (read_file on an image):
+# [{"media_type", "data" (base64), "width", "height"}]. `content` stays the text;
+# only this wire sends the images, as image blocks inside the tool_result.
+IMAGES_KEY = "_images"
 
 _SYSTEM_ROLES = ("system", "developer")
 _DATA_URI_RE = re.compile(r"^data:([^;,]+);base64,(.*)$", re.DOTALL)
@@ -113,6 +117,12 @@ def _tool_result_block(msg: dict) -> dict:
     else:
         text = "" if content is None else str(content)
         inner = None
+    images = [{"type": "image", "source": {"type": "base64", "media_type": im["media_type"],
+                                           "data": im["data"]}}
+              for im in (msg.get(IMAGES_KEY) or [])
+              if isinstance(im, dict) and im.get("media_type") and im.get("data")]
+    if images:
+        inner = (inner or ([{"type": "text", "text": text}] if text.strip() else [])) + images
     block = {"type": "tool_result", "tool_use_id": msg.get("tool_call_id", "")}
     block["content"] = inner if inner else (text or "(empty)")
     # E1: an agent tool reports failure as text starting with "Error"; telling the

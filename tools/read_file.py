@@ -10,6 +10,8 @@ definition = {
             "Read file contents, returning numbered lines. "
             "Provide start_line/end_line to read a specific range (1-indexed). "
             "Without a range, returns up to 500 lines from the start. "
+            "An image (PNG, JPEG, GIF, WebP) is attached so you can see it, "
+            "scaled to 1568 px on its long side. Other binary files are refused. "
             "To locate a Python symbol, use find_symbol instead. "
             "To find which file contains something, use search_files first."
         ),
