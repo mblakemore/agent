@@ -60,7 +60,7 @@ Keys in the shared `aicommons` block apply to every role, and a role's own `aico
 | `thinking` | `adaptive` | `off` omits thinking. Effort is ignored without it. |
 | `effort` | main `high`, summary `low`, advisor `max` | Sent as `output_config.effort`. |
 | `max_context_tokens` | 200000 | Context the agent fills before it summarizes. A cost and latency cap; the models take 1M. |
-| `max_request_bytes` | 5500000 | Requests over this fail locally. The gateway's Lambda limit is 6 MB. |
+| `max_request_bytes` | 5500000 | Requests over this are not sent: attached images are detached first (all but the newest, then that one), then bulk tool results are spilled and old messages dropped. The gateway's Lambda limit is 6 MB. |
 | `quota_poll_seconds` | 300 | How often `/v1/token-usage` is polled. |
 | `model_catalog` | none | The gateway's `model_catalog.json`, for the output limit and thinking support of models the built-in table lacks. Also `AICOMMONS_MODEL_CATALOG`. |
 

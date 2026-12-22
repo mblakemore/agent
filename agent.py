@@ -5872,6 +5872,16 @@ class _Run:
                     _emit("on_error", "Error: context overflow — could not fit in server context window")
                     _note_error_kind("context")
                     return "error"
+                # STAGE 0: attached images. A few large ones pass the gateway's byte limit while
+                # the token count is far under the window, and trimming cannot reach recent ones.
+                _n_images = _mem.detach_images(self.conversation_history, oldest_idx)
+                if _n_images:
+                    self.log.warning("Context overflow (attempt %d/%d): detached %d image(s) — "
+                                     "retrying WITHOUT dropping messages",
+                                     _ctx_attempt + 1, _CTX_REDUCE_MAX, _n_images)
+                    _emit("on_notice", "info",
+                          f"[Context overflow — detached {_n_images} image(s) to fit the request; retrying]")
+                    continue
                 # STAGE 1 (root cause of the overflow described above): before dropping any message,
                 # SPILL oversized tool-result payloads to files and retry — trimming whole
                 # messages loses recent work when the real bloat is raw data echoed into

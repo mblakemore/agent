@@ -209,3 +209,47 @@ def test_image_result_is_stored_beside_string_content(agent_loop_mocks, monkeypa
     plain = next(m for m in tool_msgs if m["tool_call_id"] == "t2")
     assert w.IMAGES_KEY not in plain                  # images do not leak to the next call
     assert spilled == []
+
+
+# ── Overflow: images go before messages ─────────────────────────────────
+
+
+def _shot_msg(i, image=_IMG):
+    return {"role": "tool", "tool_call_id": f"s{i}", "name": "read_file",
+            "content": f"[image {i}]", "_tokens": 9, w.IMAGES_KEY: [dict(image)]}
+
+
+def test_detach_images_keeps_the_newest_then_takes_it_and_respects_the_window():
+    import memory_pressure as mp
+    h = [_shot_msg(0), _shot_msg(1), {"role": "user", "content": "x"}, _shot_msg(2), _shot_msg(3)]
+    assert mp.detach_images(h, 1) == 2
+    assert w.IMAGES_KEY in h[0] and w.IMAGES_KEY in h[4]     # outside the window; the newest
+    for m in (h[1], h[3]):
+        assert w.IMAGES_KEY not in m and "_tokens" not in m and "detached" in m["content"]
+    assert mp.detach_images(h, 1) == 1 and w.IMAGES_KEY not in h[4]
+    assert mp.detach_images(h, 1) == 0
+
+
+def test_an_overflow_from_recent_images_recovers_without_dropping_messages(agent_loop_mocks, monkeypatch):
+    """Two 3.7 MB images in the last messages passed the gateway's 5.5 MB limit; ten
+    rounds of dropping the oldest messages never reached them (2026-12-22)."""
+    big = {**_IMG, "data": "A" * 3_700_000}
+    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(40)]
+    for i in (1, 2):
+        history += [{"role": "assistant", "content": None, "tool_calls": [
+            {"id": f"s{i}", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
+            _shot_msg(i, big)]
+    history.append({"role": "user", "content": "go on"})
+    sent = []
+
+    def _gateway(*a, **kw):
+        msgs = kw["json"]["messages"]
+        images = [im for m in msgs for im in m.get(w.IMAGES_KEY) or []]
+        sent.append((len(msgs), len(images)))
+        if sum(len(im["data"]) for im in images) > 5_500_000:
+            raise agent.ContextOverflowError("over the payload limit")
+        return iter([{"choices": [{"index": 0, "delta": {"content": "done"}}]}, _final("stop")])
+    monkeypatch.setattr(agent, "_llm_request", _gateway)
+    result = agent.run_agent_single(history, {"text": "", "up_to": 0}, [], log)
+    assert result == "done"
+    assert [n for _, n in sent[:2]] == [2, 1] and sent[0][0] == sent[1][0]   # no message dropped

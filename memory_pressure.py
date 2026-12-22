@@ -17,6 +17,8 @@ import re
 import sys
 import time
 
+from anthropic_wire import IMAGES_KEY
+
 DEPS = {"hard_limit_exit": lambda log, why: sys.exit(13)}
 
 
@@ -206,7 +208,23 @@ def spill_oversized_tool_results(conversation_history, log, threshold):
     return spilled
 
 
+# ── Attached images ──────────────────────────────────────────────────
+
+IMAGE_DETACHED_NOTE = ("\n[image detached to fit the request size limit; read_file it again if you "
+                       "need to see it, one large image at a time or a smaller copy]")
 
 
-
-
+def detach_images(conversation_history, start=0):
+    """Take attached images (anthropic_wire.IMAGES_KEY) off the tool messages from `start`
+    on, leaving the text and a note: every message's but the newest one's, or the newest
+    one's when it is the only one left. An image counts about 1,600 tokens but can be
+    several MB of a request, and a recent one is out of reach of trimming from the old end,
+    so an overflow takes these before any message. Returns how many images were detached."""
+    holders = [m for m in conversation_history[max(0, start):]
+               if isinstance(m, dict) and m.get(IMAGES_KEY)]
+    n = 0
+    for m in holders[:-1] or holders:
+        n += len(m.pop(IMAGES_KEY))
+        m["content"] = str(m.get("content") or "") + IMAGE_DETACHED_NOTE
+        m.pop("_tokens", None)
+    return n
