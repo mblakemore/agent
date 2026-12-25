@@ -45,8 +45,15 @@ def request(by="command", reason=""):
 
 
 def restart_argv(argv):
-    """The arguments to re-execute with: the same ones, `-c` added once."""
-    out = [str(a) for a in argv]
+    """The arguments to re-execute with: the same ones without --rollback, `-c` added once."""
+    out, skip = [], False
+    for a in map(str, argv):
+        if skip:                       # the count after --rollback
+            skip = False
+        elif a.startswith("--ro") and "--rollback".startswith(a.split("=")[0]):
+            skip = "=" not in a        # done once, at the start: not again on every restart
+        else:
+            out.append(a)
     if not any(a in ("-c", "--continue") for a in out[1:]):
         out.insert(1, "-c")
     return out

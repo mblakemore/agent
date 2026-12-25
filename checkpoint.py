@@ -11,6 +11,7 @@ modules keep (tools, skills, the lead, the restart state) before handing the his
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 
@@ -203,6 +204,51 @@ def load():
         )
     except Exception:
         return None
+
+
+def rollback_cut(history, n):
+    """Where the history ends once its last `n` messages are taken off: moved further back
+    when the cut would leave a tool call without all its results. 0 means nothing is left."""
+    cut = max(0, len(history) - n)
+    while cut > 0:
+        i = next((j for j in range(cut - 1, -1, -1) if history[j].get("tool_calls")), None)
+        if i is None:
+            break
+        wanted = {t.get("id") for t in history[i]["tool_calls"]}
+        have = {m.get("tool_call_id") for m in history[i + 1:cut] if m.get("role") == "tool"}
+        if wanted <= have:
+            break
+        cut = i
+    return cut
+
+
+def rollback(history, summary_state, n):
+    """Take the last `n` messages (rollback_cut) off a loaded session, in place, and bring the
+    summary's positions back inside it. Returns (dropped messages, whether the summary text
+    already covers some of them), or None, with nothing changed, when no message would be left."""
+    cut = rollback_cut(history, n)
+    if cut <= 0:
+        return None
+    dropped = history[cut:]
+    del history[cut:]
+    in_summary = bool(summary_state.get("text")) and (summary_state.get("up_to") or 0) > cut
+    for key in ("up_to", "_head"):
+        if isinstance(summary_state.get(key), int):
+            summary_state[key] = min(summary_state[key], cut)
+    if (summary_state.get("_cache_head") or 0) >= cut:
+        summary_state.pop("_cache_head", None)   # the next window build picks a new one
+    pending = summary_state.get("_pending")      # made ahead: it may cover what was dropped
+    if isinstance(pending, dict) and (pending.get("up_to") or 0) > cut:
+        summary_state.pop("_pending", None)
+    return dropped, in_summary
+
+
+def backup_for_rollback():
+    """Copy the checkpoint aside before a rollback rewrites it; returns the copy's path."""
+    root, ext = os.path.splitext(CHECKPOINT_PATH)
+    path = f"{root}.before-rollback{ext}"
+    shutil.copy2(CHECKPOINT_PATH, path)
+    return path
 
 
 def delete():

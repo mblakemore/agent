@@ -3393,7 +3393,8 @@ class _Session:
     the former single function that cross a step are attributes under their old names;
     the step-local ones stayed locals."""
 
-    def __init__(self, initial_prompt, auto, continue_mode, cb, tui, verbose, result_file):
+    def __init__(self, initial_prompt, auto, continue_mode, cb, tui, verbose, result_file, rollback=0):
+        self.rollback = rollback
         self.initial_prompt = initial_prompt
         self.auto = auto
         self.continue_mode = continue_mode
@@ -3705,6 +3706,39 @@ class _Session:
             return _END
         return expanded if isinstance(expanded, str) else self.initial_prompt
 
+    def _roll_back(self):
+        """--rollback N: take the last N messages off the loaded session and write the shorter
+        checkpoint at once, the old one copied aside. False (session untouched) when it cannot."""
+        total = len(self.conversation_history)
+        try:
+            backup = _ckpt.backup_for_rollback()
+        except OSError as e:
+            _emit("on_error", f"--rollback: could not back up the checkpoint, nothing changed: {e}")
+            _set_exit(EXIT_CONFIG, "--rollback: checkpoint backup failed")
+            return False
+        done = _ckpt.rollback(self.conversation_history, self.summary_state, self.rollback)
+        if done is None:
+            _emit("on_error", f"--rollback {self.rollback}: the session has {total} messages and none "
+                              "would be left; nothing changed")
+            _set_exit(EXIT_CONFIG, "--rollback leaves no messages")
+            return False
+        dropped, in_summary = done
+        _RESTART["resumed"] = None   # asked for by hand: not the resume of a /restart
+        _save_checkpoint(self.conversation_history, self.summary_state, self.start_turn, self.initial_files)
+        self.log.info("ROLLBACK: %d messages asked, %d dropped, %d left; backup %s",
+                      self.rollback, len(dropped), len(self.conversation_history), backup)
+        more = f" (asked for {self.rollback}; a tool call goes with its results)" \
+            if len(dropped) != self.rollback else ""
+        lines = [f"[rolled back {len(dropped)} messages{more}; the session as it was: {backup}]"]
+        for m in dropped[-10:]:
+            calls = ", ".join((t.get("function") or {}).get("name") or "?" for t in m.get("tool_calls") or [])
+            text = " ".join(str(m.get("content") or "").split()) or (f"calls {calls}" if calls else "(empty)")
+            lines.append(f"    - {m.get('role')}: {text[:70]}{'…' if len(text) > 70 else ''}")
+        if in_summary:
+            lines.append("    the running summary already covers some of these, so traces of them stay in it")
+        _emit("on_notice", "info", "\n".join(lines))
+        return True
+
     def _resume(self):
         """Continue mode: the checkpoint, the lead files, a held summary; then the task seed.
         Ends the session after the resumed run in auto mode."""
@@ -3715,6 +3749,8 @@ class _Session:
             cp = _load_checkpoint()
             if cp:
                 self.conversation_history, self.summary_state, self.start_turn, self.initial_files, _clean_exit = cp
+                if self.rollback and not self._roll_back():
+                    return _END
                 _CKPT_TURN["turn"] = self.start_turn
                 _kept_task = str(self.summary_state.get("task") or "")   # context.keep_task, across -c
                 self.log.info("CONTINUE: resuming from checkpoint (turn %d, %d messages, clean_exit=%s)",
@@ -4311,7 +4347,7 @@ class _Session:
     _STEPS = (_boot, _backends, _announce, _summarizer, _resume, _front_end, _first_prompt, _live_loop, _blocking_loop, _shutdown)
 
 
-def run_agent_interactive(initial_prompt=None, auto=False, continue_mode=False, *, cb=None, tui=False, verbose=False, result_file=None):
+def run_agent_interactive(initial_prompt=None, auto=False, continue_mode=False, *, cb=None, tui=False, verbose=False, result_file=None, rollback=0):
     """Interactive agent that maintains conversation history.
 
     When `tui=True`, a prompt_toolkit front-end (tui.TuiSession) owns the
@@ -4320,7 +4356,7 @@ def run_agent_interactive(initial_prompt=None, auto=False, continue_mode=False, 
     is optional — if prompt_toolkit isn't installed, a clean ImportError
     is raised at TuiSession construction time.
     """
-    _Session(initial_prompt, auto, continue_mode, cb, tui, verbose, result_file).run()
+    _Session(initial_prompt, auto, continue_mode, cb, tui, verbose, result_file, rollback).run()
 
 
 def _handle_auto_guidance(conversation_history, summary_state, initial_files, log, 
@@ -8583,6 +8619,9 @@ def main():
                         help="Automation mode: run prompt and exit (no interactive loop)")
     parser.add_argument("-c", "--continue", dest="continue_mode", action="store_true",
                         help="Continue from last checkpoint (resume a crashed cycle); a prompt given with it is the next message")
+    parser.add_argument("--rollback", type=int, metavar="N", default=0,
+                        help="Resume like -c, without the last N messages of the session (a tool call and "
+                             "its results go together). The checkpoint as it was is kept beside it.")
     parser.add_argument("-r", "--repeat", type=int, nargs="?", const=0, default=None,
                         help="Repeat N times (fresh each run). 0 or omit = indefinite. Implies -a.")
     parser.add_argument("--setup", action="store_true", dest="run_setup",
@@ -8663,6 +8702,12 @@ def main():
                              "whatever the run reported. See docs/job-contract.md.")
     parser.add_argument("prompt", nargs="*", help="Initial prompt")
     args = parser.parse_args()
+    if args.rollback < 0:
+        parser.error("--rollback takes the number of messages to drop, 1 or more")
+    if args.rollback:
+        if args.repeat is not None:
+            parser.error("--rollback resumes one session; it does not go with --repeat")
+        args.continue_mode = True
 
     # --job: fold the file into the flags it is sugar for, then keep the two things flags
     # cannot express (the gate, the env allowlist). Explicit flags WIN over the file, so a
@@ -8854,6 +8899,7 @@ def main():
             tui=tui_enabled,
             verbose=args.verbose,
             result_file=args.result_file,
+            **({"rollback": args.rollback} if args.rollback else {}),
         )
     if _RESTART["requested"]:
         _exec_restart()   # never returns

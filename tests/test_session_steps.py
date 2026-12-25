@@ -23,7 +23,8 @@ def test_run_stops_at_end():
 
 def test_wrapper_signature_matches_the_class():
     sig = inspect.signature(agent.run_agent_interactive)
-    assert list(sig.parameters) == ["initial_prompt", "auto", "continue_mode", "cb", "tui", "verbose", "result_file"]
+    assert list(sig.parameters) == ["initial_prompt", "auto", "continue_mode", "cb", "tui", "verbose", "result_file",
+                                    "rollback"]
     init = [p for p in inspect.signature(agent._Session.__init__).parameters if p != "self"]
     assert init == list(sig.parameters)
     assert sig.parameters["cb"].kind is inspect.Parameter.KEYWORD_ONLY
