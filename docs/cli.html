@@ -32,7 +32,7 @@
   <main id="main">
     <p class="eyebrow">CLI and usage</p>
 <h1>CLI and usage</h1>
-<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/cli.md"><code>docs/cli.md</code></a> · last changed 2026-12-12 (fdc3843)</p>
+<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/cli.md"><code>docs/cli.md</code></a> · last changed 2026-12-25 (ffc81f3)</p>
 <p>Command-line arguments, the interactive TUI, slash commands and environment variables. The behaviours a supervisor relies on when it runs the agent unattended (deadline, result contract, exit codes, jobs) have their own page: <a href="headless.html">Headless runs</a>. So does the <a href="claude-code-gateway.html">Claude Code gateway</a>.</p>
 <pre tabindex="0"><code>python agent.py [OPTIONS] [PROMPT...]
 </code></pre>
@@ -51,6 +51,10 @@
 <tr>
 <td><code>-c</code>, <code>--continue</code></td>
 <td>Resume from the last checkpoint. Combine with <code>-a</code> for auto-resume-and-exit. The files that lead the trimmed window (<code>@AGENT.md</code> / <code>@CLAUDE.md</code> from the first message) are re-read from disk on resume and the fresh text replaces the copy in the message that first attached them, so an edit made between sessions reaches the model at once; a prompt given with <code>-c</code> is the resumed session's next user message (unless it is the prompt the session started with: the same command line run again with <code>-c</code>, as a watchdog does after a crash, resumes without repeating it) (with <code>-a</code>, the run continues with it and writes <code>--result-file</code> as a fresh run does); after a restart in place, which re-executes with the original arguments plus <code>-c</code>, the original prompt is not sent again. With no checkpoint, the prompt starts a fresh session.</td>
+</tr>
+<tr>
+<td><code>--rollback N</code></td>
+<td>Resume like <code>-c</code> (implied), without the session's last N messages: the way out when the newest message makes every request fail. It counts messages as the resume line does (<code>continuing from turn 3 with 220 messages</code>), so tool results, runtime notes and monitor items count too; a tool call and its results are dropped together, which can take a few more than N. The dropped messages are listed, and the shorter checkpoint is written at once, so a later plain <code>-c</code> does not bring them back and a second <code>--rollback</code> goes further back. The checkpoint as it was is kept as <code>.agent/state/conversation_checkpoint.before-rollback.json</code> (the latest rollback only). A running summary that already covers dropped messages keeps their traces, and the notice says so. Files and commands the dropped turns changed are not undone. The backend sees a new conversation: AI Commons gets the whole history with every request, and a Bedrock conversation id lives only in the process. <code>/restart</code> does not repeat the rollback.</td>
 </tr>
 <tr>
 <td><code>-r N</code>, <code>--repeat N</code></td>
