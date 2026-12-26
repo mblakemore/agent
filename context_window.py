@@ -24,6 +24,7 @@ TRIMMED_LEAD = "\n\n[Earlier conversation trimmed. Continue.]"
 CACHE_EVICT_TO_FRAC = 0.6
 ALIGN_BAND = (0.75, 1.25)   # an aligned window may be this much smaller or larger than a greedy one
 MAX_CONTEXT_MESSAGES = 30          # context.max_context_messages; set by configure
+SMALL_WINDOW_TOKENS = 8000         # under this the session starts with a warning
 TOOL_LIST = []                     # the tool schemas a request carries; set by configure
 TOOLS_TOKENS = None
 
@@ -116,13 +117,43 @@ def calibrated_budget(budget, cal=None):
 def context_budget(ctx_size, max_tokens):
     """The token budget of one request's window: the context less the tools, the
     reserved output and a safety margin (ctx_size//4: chat-template overhead the
-    tokenizer does not count), calibrated to what the server actually counts (F3b)."""
+    tokenizer does not count), calibrated to what the server actually counts (F3b).
+
+    The reserve is at most a quarter of the context. At half (until 2026-12-26) a 32k
+    server with the default max_tokens kept 2,700 of its 27,852 tokens for the
+    conversation, and the agent lost its task within three minutes. The request still
+    asks for max_tokens: tools and window together fill at most half of ctx_size here,
+    so a longer reply has room."""
     global TOOLS_TOKENS
     if TOOLS_TOKENS is None:
         TOOLS_TOKENS = estimate_tools_tokens()
-    reserved_output = min(max_tokens, ctx_size // 2)
+    reserved_output = min(max_tokens, ctx_size // 4)
     budget = ctx_size - TOOLS_TOKENS - reserved_output - max(512, ctx_size // 4)
     return calibrated_budget(budget)
+
+
+def summary_pressure(window, dropped, budget):
+    """(pressure, dropped share), both as fractions of the window's budget: everything
+    the model should know of (the window plus what left it unsummarized) and the part
+    that left. Measured against the budget, not ctx_size: tools, reply reserve and margin
+    keep the window near half of ctx_size at most on llama.cpp (ctx_size is capped at
+    85k there), so a 60% gate on ctx_size never opened. The dropped part counts because a window that has just lost a
+    large message is nearly empty exactly when its summary is needed."""
+    if budget <= 0:
+        return 1.0, 1.0 if dropped else 0.0
+    gone = sum(estimate_tokens(m) for m in dropped)
+    return (sum(estimate_tokens(m) for m in window) + gone) / budget, gone / budget
+
+
+def small_window_warning(ctx_size, max_tokens):
+    """The startup warning when the conversation gets less than SMALL_WINDOW_TOKENS, or None."""
+    budget = context_budget(ctx_size, max_tokens)
+    if budget >= SMALL_WINDOW_TOKENS:
+        return None
+    return (f"small context: only ~{max(0, budget)} of {ctx_size} tokens are left for the conversation "
+            f"(tools ~{TOOLS_TOKENS}, reply reserve {min(max_tokens, ctx_size // 4)}, margin "
+            f"{max(512, ctx_size // 4)}); older messages will leave it quickly. Start the server with a "
+            f"larger context, or lower context.max_tokens.")
 
 
 # ── The window ────────────────────────────────────────────────────────────────

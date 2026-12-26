@@ -79,5 +79,5 @@ def test_run_agent_interactive_tui_available():
         # Verify the fallback warning was NOT sent
         for call in mock_emit.call_args_list:
             args, kwargs = call
-            if args and args[0] == "on_notice" and args[1] == "warn":
+            if args and args[0] == "on_notice" and args[1] == "warn" and "prompt_toolkit" in args[2]:
                 pytest.fail("Fallback warning emitted even though TUI is available")

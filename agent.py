@@ -3644,6 +3644,10 @@ class _Session:
         if self.gen.get("seed") is not None:
             self.log.info("Generation seed=%s (F8a)", self.gen["seed"])
         self.log.info("Tools registered: %s", [t["function"]["name"] for t in tools])
+        _small = _cw.small_window_warning(self.ctx_size, self.max_tokens)
+        if _small:
+            self.log.warning("%s", _small)
+            _emit("on_notice", "warn", _small)
 
     def _summarizer(self):
         """The background summarizer, when the summary backend answers."""
@@ -5678,8 +5682,9 @@ class _Run:
                 _summary_util_threshold = float(os.environ.get(
                     "AGENT_SUMMARY_UTIL_THRESHOLD", "0.6"))
                 _ctx_tokens_used = sum(_cw.estimate_tokens(m) for m in self.messages_to_send)
-                _ctx_utilization = ((_ctx_tokens_used * float(_cw.TOKEN_CAL.get("ratio", 1.0) or 1.0))
-                                    / self.ctx_size if self.ctx_size else 0.0)
+                _ctx_utilization, _dropped_share = _cw.summary_pressure(
+                    self.messages_to_send, self.conversation_history[self.summary_state["up_to"]:oldest_idx],
+                    _cw.context_budget(self.ctx_size, self.max_tokens))
                 # On a prompt-caching backend messages leave the window only by chunk
                 # eviction (P4.2), which already means the window was full — and right
                 # after one the window sits at ~20% of ctx, so a utilization gate would
@@ -5689,7 +5694,10 @@ class _Run:
                 # the next 14 minutes ran without a summary (measured 2026-10-30).
                 _msg_threshold_met = unsummarized >= _summ.SUMMARY_THRESHOLD or (
                     _prompt_caching_backend() and unsummarized > 0
-                    and bool(self.summary_state.get("_head_moved")))
+                    and bool(self.summary_state.get("_head_moved"))) or (
+                    # A few large messages can empty a small window below the message count:
+                    # a quarter of the window gone unsummarized is enough by itself.
+                    not _prompt_caching_backend() and _dropped_share >= 0.25)
                 _util_threshold_met = (_prompt_caching_backend()
                                        or _ctx_utilization >= _summary_util_threshold)
                 if (
