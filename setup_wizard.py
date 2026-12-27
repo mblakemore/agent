@@ -28,6 +28,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import auto_update
 import theme
 
 OK = "OK"
@@ -1557,12 +1558,16 @@ def run_welcome(config_path, effective_cfg=None, input_fn=None, print_fn=None,
                        "slower turns; needs a thinking model"))
     extras += [("claim", "Turn on the claim guard", "for coding projects"),
                ("agent", "Set up this folder as an agent", "git repo + AGENT.md")]
+    if auto_update.available():
+        extras.append(("update", "Update agent.py automatically at startup",
+                       "git pull, then restart; asks before touching files you changed"))
     keys = [k for k, _l, _h in extras]
     claim_on = int((effective_cfg.get("cycle") or {}).get("claim_trace_max_blocks", 0) or 0) > 0
     think_on = bool((effective_cfg.get("generation") or {}).get("enable_thinking", True))
+    update_on = (effective_cfg.get("preferences") or {}).get("auto_update") is True
     default_on = {keys.index(k) for k in keys
                   if (k == "speed" and local) or (k == "claim" and claim_on)
-                  or (k == "thinking" and think_on)}
+                  or (k == "thinking" and think_on) or (k == "update" and update_on)}
     picked = {keys[i] for i in ui.checkboxes("Anything else? (all optional)",
                                              [(label, hint) for _k, label, hint in extras],
                                              default_on)}
@@ -1614,6 +1619,9 @@ def run_welcome(config_path, effective_cfg=None, input_fn=None, print_fn=None,
         updates.setdefault("cycle", {})["claim_trace_max_blocks"] = 2
     elif claim_on:
         updates.setdefault("cycle", {})["claim_trace_max_blocks"] = 0
+
+    if "update" in keys and ("update" in picked) != update_on:
+        updates.setdefault("preferences", {})["auto_update"] = "update" in picked
 
     _replace_switched_roles(config_path, current_cfg, updates)
     path = write_config(config_path, updates)

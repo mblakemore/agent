@@ -8789,6 +8789,13 @@ def _acceptance_verdict():
               f"(exit {code}): {head}")
 
 
+def _say_before_session(text):
+    """Print ahead of the banner, which would otherwise erase it with the boot line."""
+    global _BOOT_LINES_PRINTED
+    _BOOT_LINES_PRINTED = 0
+    print(text, flush=True)
+
+
 def main():
     """Main entry point."""
     # Issue #405 — bedrock credential store CLI. Handled before argparse
@@ -9062,6 +9069,14 @@ def main():
     #   plain run, `-c` resume-then-interactive, or initial-prompt + interactive.
     # Automation modes (`-a`, `-r`) never get a TUI since there is no prompt.
     tui_enabled = not args.no_tui and not args.auto and args.repeat is None
+
+    # Before the session exists: an update replaces this process. Only with a person's
+    # terminal; after the restart tool nobody may be there to answer, so it does not ask.
+    _restarted_by = os.environ.pop("AGENTPY_RESTART_BY", "")
+    if not args.auto and args.repeat is None and sys.stdin.isatty() and sys.stdout.isatty():
+        import auto_update
+        auto_update.at_startup((_config.get("preferences") or {}).get("auto_update") is True,
+                               ask=_restarted_by != "tool", say=_say_before_session)
 
     if args.repeat is not None:
         n = args.repeat

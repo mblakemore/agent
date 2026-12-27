@@ -50,6 +50,29 @@ Install a newer one with `brew install python@3.12` or from python.org, then run
 macOS needs nothing else. The pinned packages ship wheels for Intel and Apple Silicon, and the
 `exec_command` tool uses the system `/bin/bash`.
 
+## Automatic updates
+
+Off unless you say yes in the [setup wizard](setup-wizard.md) (`/setup`) or set
+[`preferences.auto_update`](config-reference.md#preferences) to `true`. It runs whatever is newest
+on the branch you follow, so turn it on only for a remote you trust.
+
+With it on, each start at a terminal, `/restart` included, fetches the branch your checkout
+follows. New commits are pulled in and the agent restarts on them with the same arguments. Runs
+with `-a` or `-r` and piped runs never update. Your changes to the source are kept:
+
+| You have | What happens |
+| --- | --- |
+| Changed files the update doesn't touch | They stay as they are. |
+| Changed files the update changes too | It asks: skip the update (the default), update and merge your changes in (offered only when they merge without conflicts), or update and set your changes aside. For the last two a copy goes to `git stash` first. |
+| A file git doesn't track where the update brings one | No update until you rename yours. |
+| Commits of your own on the branch | No update once the remote has new commits too; it tells you to combine them by hand. |
+
+After a restart the model asked for, nobody may be there to answer, so a question means no update.
+
+If the new version needs other Python packages, they are installed into the venv first. Outside a
+venv the update stops and says what to run. If the new version doesn't start, the old one and your
+files are put back. Offline, the session starts on the version you have.
+
 ## Manual install
 
 In a venv:

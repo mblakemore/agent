@@ -227,6 +227,10 @@ DEFAULTS = {
         # The model's thinking on screen, dim, above what it led to: three lines, all of it
         # with /verbose. Display only; the session log has it either way.
         "show_thinking": True,
+        # Interactive starts fetch the checkout's upstream, fast-forward to it and restart
+        # (auto_update.py). Files the user changed are kept or asked about. The setup
+        # wizard asks; off until someone says yes.
+        "auto_update": False,
         # T5.14 Option B — when true, the framework prepends a system-prompt
         # directive recommending file(action='edit') over heredoc rewrites
         # for existing-file modifications. Off by default so existing agents

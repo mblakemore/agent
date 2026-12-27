@@ -942,6 +942,28 @@ class TestWelcomeThinking(unittest.TestCase):
         self.assertIs(self._run("4", off)["generation"]["enable_thinking"], True)
 
 
+class TestWelcomeUpdate(unittest.TestCase):
+    """Automatic updates: off until ticked, and only a change is written."""
+
+    def _run(self, toggles, effective=None, git=True):
+        with mock.patch.object(W.auto_update, "available", lambda: git):
+            return TestWelcome._run(self, ["", "", toggles], multi_http(LOCAL2), effective)
+
+    def test_only_a_yes_turns_it_on(self):
+        self.assertNotIn("auto_update", self._run("")[1].get("preferences", {}))
+        ticked = self._run("7")[1]["preferences"]
+        self.assertIs(ticked["auto_update"], True)
+        self.assertIn("max_text_response_chars", ticked)    # calibration's own entry stays
+
+    def test_on_stays_on_until_unticked(self):
+        on = {"preferences": {"auto_update": True}}
+        self.assertNotIn("auto_update", self._run("", on)[1].get("preferences", {}))
+        self.assertIs(self._run("7", on)[1]["preferences"]["auto_update"], False)
+
+    def test_not_offered_outside_a_git_checkout(self):
+        self.assertNotIn("automatically at startup", self._run("", git=False)[2])
+
+
 class TestFreeToProbe(unittest.TestCase):
     def test_local_and_private_only(self):
         for url in ("http://127.0.0.1:8080", "http://localhost:1", "http://192.168.1.5:8000",

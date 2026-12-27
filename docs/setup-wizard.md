@@ -42,6 +42,7 @@ Everything after connecting is optional:
 - **Measure the context window** is offered only when the server doesn't report it. It sends test prompts of up to about 3.9M tokens in total, so it warns first and defaults to skipping; you can type a known size instead. Skipping keeps the default, and the agent recovers from overflow at run time anyway.
 - **Let the model think before it answers** sets `generation.enable_thinking`. Ticked unless your config turns it off; untick it for faster turns. Offered for an OpenAI-compatible server only, where the setting applies.
 - **Claim guard**: the end-of-response check that blocks a "verified/committed" claim with no matching tool call. Off by default (story prose can false-positive as a claim); turn it on for coding projects.
+- **Update agent.py automatically at startup** sets `preferences.auto_update`: each start at a terminal pulls new commits and restarts on them, and asks before it touches a file you changed ([Install](install.md#automatic-updates)). Off until you tick it; offered when agent.py runs from a git checkout.
 - **Separate summary model**, **advisor**, and **set up this folder as an agent** (see [Agent scaffold](agent-scaffold.md)) each run their own short screen.
 
 ## Calibration

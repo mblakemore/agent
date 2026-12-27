@@ -66,6 +66,7 @@ def exec_restart():
     sys.stdout.flush()
     sys.stderr.flush()
     logging.shutdown()
+    os.environ["AGENTPY_RESTART_BY"] = STATE["by"]      # main() reads and removes it
     try:
         os.execv(sys.executable, [sys.executable] + argv)
     except OSError as e:
