@@ -56,7 +56,8 @@ _turn_tokens: Any = None
 
 _INSTALL_HINT = (
     "telemetry: AGENTPY_TELEMETRY is set but opentelemetry is not installed. "
-    "Install with: pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-http"
+    "Install with: ./install.sh --telemetry "
+    "(or: pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-http)"
 )
 
 _DEFAULT_OTLP_ENDPOINT = "http://localhost:9090/api/v1/otlp/v1/metrics"

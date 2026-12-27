@@ -36,6 +36,7 @@ is replaced, not duplicated. `/alias` inside the agent writes the same block.
 | --- | --- |
 | `--user` | Install with `pip install --user` into the system Python instead of a venv. On an externally managed Python this adds `--break-system-packages`, which only touches `~/.local` but can still shadow apt-installed packages. |
 | `--python PATH` | Use this interpreter. |
+| `--telemetry` | Also install the `opentelemetry` packages (`requirements-dev.txt`) used for metrics export. Nothing is sent until `AGENTPY_TELEMETRY=1` is set; see [Command line](cli.md). Works on an existing install too: re-run the script with it. |
 | `--no-alias` | Don't touch your shell rc file. |
 | `--yes` | Install a missing `python3.X-venv`, `python3-pip` or `fonts-dejavu-core` with apt without asking. |
 

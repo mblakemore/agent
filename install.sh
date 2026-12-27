@@ -5,6 +5,7 @@
 #   ./install.sh --user        pip install --user into the system Python instead, adding
 #                              --break-system-packages when that Python is externally managed
 #   ./install.sh --python /usr/bin/python3.12     use this interpreter
+#   ./install.sh --telemetry   also install the packages for metrics export (requirements-dev.txt)
 #   ./install.sh --no-alias    skip the shell alias
 #   ./install.sh --yes         don't ask before running apt for missing python3-venv / pip / font
 #
@@ -23,6 +24,7 @@ MODE="venv"
 PYTHON=""
 ALIAS=1
 YES=0
+TELEMETRY=0
 VENV="$ROOT/.venv"
 
 say()  { printf '%s\n' "$*"; }
@@ -30,7 +32,7 @@ step() { printf '\n==> %s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -39,6 +41,7 @@ while [ $# -gt 0 ]; do
         --python)    [ $# -ge 2 ] || die "--python needs a path"; PYTHON="$2"; shift ;;
         --python=*)  PYTHON="${1#--python=}" ;;
         --no-alias)  ALIAS=0 ;;
+        --telemetry) TELEMETRY=1 ;;
         -y|--yes)    YES=1 ;;
         -h|--help)   usage; exit 0 ;;
         *)           usage >&2; die "unknown option: $1" ;;
@@ -152,6 +155,10 @@ if [ "$MODE" = "venv" ]; then
     step "Installing requirements into the venv"
     "$AGENT_PY" -m pip install --quiet --timeout 60 --upgrade pip
     "$AGENT_PY" -m pip install --quiet --timeout 60 -r "$ROOT/requirements.txt"
+    if [ "$TELEMETRY" -eq 1 ]; then
+        step "Installing the telemetry packages"
+        "$AGENT_PY" -m pip install --quiet --timeout 60 -r "$ROOT/requirements-dev.txt"
+    fi
 else
     step "Installing requirements into your user site-packages ($PYTHON_PATH)"
     if ! "$PYTHON" -m pip --version >/dev/null 2>&1; then
@@ -171,6 +178,11 @@ else
     fi
     # shellcheck disable=SC2086  # $extra is empty or one flag
     "$PYTHON" -m pip install --quiet --timeout 60 --user $extra -r "$ROOT/requirements.txt"
+    if [ "$TELEMETRY" -eq 1 ]; then
+        step "Installing the telemetry packages"
+        # shellcheck disable=SC2086
+        "$PYTHON" -m pip install --quiet --timeout 60 --user $extra -r "$ROOT/requirements-dev.txt"
+    fi
     AGENT_PY="$PYTHON_PATH"
 fi
 
@@ -218,6 +230,10 @@ if [ "$ALIAS" -eq 1 ]; then
 fi
 
 step "Done"
+if [ "$TELEMETRY" -eq 1 ]; then
+    say "Telemetry packages are installed; metrics are sent once AGENTPY_TELEMETRY=1 is set, in the"
+    say "shell or in the \"env\" block of .agent/config.json (see AGENTPY_TELEMETRY in docs/cli.md)."
+fi
 if [ -n "$RC" ]; then
     say "Open a new shell, or run:  source $RC"
     say "then:  agent --setup     (point it at a model server; see docs/setup.md)"
