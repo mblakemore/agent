@@ -224,6 +224,9 @@ DEFAULTS = {
         # Working-indicator frames: "braille", "line" (ASCII), or "auto": braille unless
         # this machine is known to have no font for it (install.sh offers one).
         "spinner": "auto",
+        # The model's thinking on screen, dim, above what it led to: three lines, all of it
+        # with /verbose. Display only; the session log has it either way.
+        "show_thinking": True,
         # T5.14 Option B — when true, the framework prepends a system-prompt
         # directive recommending file(action='edit') over heredoc rewrites
         # for existing-file modifications. Off by default so existing agents

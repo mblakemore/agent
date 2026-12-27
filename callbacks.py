@@ -18,6 +18,8 @@ Rules (see plan/ui-upgrade-from-llmbox-cli.md § 7):
 from __future__ import annotations
 
 import shutil
+import textwrap
+import sys
 from collections import deque
 from typing import Any, Optional
 
@@ -87,6 +89,10 @@ class NullCallbacks:
     def on_assistant_text(self, text: str) -> None:
         return None
 
+    def on_thinking(self, text: str) -> None:
+        """The model's thinking, once it is complete and before what it led to."""
+        return None
+
     # --- tool loop -----------------------------------------------------
     def on_tool_batch_start(self, count: int) -> None:
         return None
@@ -150,6 +156,7 @@ class NullCallbacks:
 # ── Terminal implementation ────────────────────────────────────────────
 
 _COMPACT_LIMIT_DEFAULT = 400  # chars shown per tool result when compact
+_THINKING_LINES = 3           # rows of the model's thinking shown per turn when not verbose
 _TTY_ARG_BUDGET = 50          # chars per argument value on a terminal — keeps the line scannable
 _PIPED_ARG_BUDGET = 4000      # ...and when piped, where the reader is a log and wants the call
 
@@ -349,6 +356,27 @@ class TerminalCallbacks(NullCallbacks):
             return
         if text:
             self._print(text)
+
+    def on_thinking(self, text: str) -> None:
+        # For the person watching: a pipe or a log gets it only with --verbose (a sub-agent's
+        # output is read by another model), and the session log has it anyway.
+        if not self.verbose and not sys.stdout.isatty():
+            return
+        text = "".join(ch for ch in theme.strip_ansi(text) if ch >= " " or ch in "\n\t").strip()
+        if not text:
+            return
+        width = max(20, shutil.get_terminal_size((80, 24)).columns - 5)
+        if self.verbose:
+            lines = [row for para in text.splitlines() for row in textwrap.wrap(para, width) or [""]]
+        else:
+            flat = " ".join(text.split())
+            lines = textwrap.wrap(flat, width)
+            if len(lines) > _THINKING_LINES:
+                lines = lines[:_THINKING_LINES]
+                more = len(flat) - len(" ".join(lines))
+                lines.append(f"… ({more:,} more characters — /verbose for full)")
+        for i, line in enumerate(lines):
+            self._print(f"{theme.CLEAR_LINE if i == 0 else ''}{theme.dim(('  ✻ ' if i == 0 else '    ') + line)}")
 
     # -- tool loop ------------------------------------------------------
 

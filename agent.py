@@ -62,6 +62,7 @@ def _git_short_sha() -> str:
 
 
 import collections
+import contextlib
 import gc
 import hashlib
 import json
@@ -6113,7 +6114,8 @@ class _Run:
         self._finish_reason = None      # the stream's own finish_reason, when it sends one
         self._wall_cut = False          # the 600 s wall broke the stream off mid-response
         self._turn_thinking = None      # Anthropic thinking blocks to send back with this turn
-        self._turn_reasoning = []       # streamed thinking text: kept off screen, logged at DEBUG (H5)
+        self._turn_reasoning = []       # streamed thinking text: shown by _show_thinking, logged at DEBUG
+        self._reasoning_shown = 0       # pieces of it already on screen
         # Stall detection: per a field audit, long latencies with zero
         # deltas (e.g. session_20260513_010952.log Turn 14: latency_ms=78377
         # deltas=0) are strongly correlated with corrupted/garbled output.
@@ -6347,14 +6349,15 @@ class _Run:
                     # answer token arrives. (Measured 2026-08-18: with
                     # enable_thinking on, a >60s think emitted only
                     # reasoning_content, tripped the guard, and aborted the turn
-                    # with no output.) Not rendered here — thinking stays out of
-                    # the visible answer stream by default; it only counts.
+                    # with no output.) Collected here; _show_thinking puts it on
+                    # screen once it is complete, outside the answer stream.
                     if delta.get("reasoning_content"):
                         self._deltas_received += 1
                         self._turn_reasoning.append(delta["reasoning_content"])
 
                     if delta.get("content"):
                         if not printed_header:
+                            self._show_thinking()
                             self.status.first_token()   # prints the deferred header
                             printed_header = True
                             self._agent_header_owed = False
@@ -6413,6 +6416,7 @@ class _Run:
                                 self.status.finish()  # stop old spinner cleanly before reusing var
                                 self.status = StreamStatus(emit=_emit)
                                 self.status.start(f"{DIM}  preparing tool calls ")
+                            self._show_thinking()
                         for tc_delta in delta["tool_calls"]:
                             idx = tc_delta["index"]
                             if idx not in self.tool_calls_by_index:
@@ -6464,8 +6468,18 @@ class _Run:
                 _note_error_kind("backend")
                 return "error"
 
+    def _show_thinking(self):
+        """Put the thinking that came since the last call on screen. Never part of the reply."""
+        new = "".join(self._turn_reasoning[self._reasoning_shown:])
+        self._reasoning_shown = len(self._turn_reasoning)
+        if new.strip() and (_config.get("preferences") or {}).get("show_thinking", True):
+            with _spinner.held() if self.status._interactive else contextlib.nullcontext():
+                _emit("on_thinking", new)
+
     def _record_response(self):
         self.renderer.flush()
+        if not self.content_parts:
+            self._show_thinking()
         if self.content_parts and not self.receiving_tools:
             _emit("on_notice", "info", "")
         self.status.finish()

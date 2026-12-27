@@ -39,6 +39,7 @@ Press **Escape twice** within 400ms to cancel a streaming response.
 The default TUI (`prompt_toolkit`) provides:
 
 - **Bottom toolbar** — `cwd · model · verbose state`. The second line has the full folder path, followed by `| T` while telemetry is on and the receiver accepted the newest upload (sent every 15 seconds)
+- **Thinking** — when the model thinks before it acts, the first lines are shown dim after a `✻`. `/verbose` shows all of it; [`preferences.show_thinking`](config-reference.md#preferences)`: false` hides it
 - **Completion** for slash commands (`/he<Tab>`) and `@path` file refs (`@src/<Tab>`)
 - **Input history** navigable with ↑ / ↓
 - **Key bindings**: `Enter` submits, `Ctrl-N` inserts a literal newline. `F2` prints what the agent is doing from the loop's own record: the turn, the tool call in flight with its full arguments (the tool line in the scrollback is shortened), the last reply and the last tool result. `F3` asks the summary model for a short read of the transcript tail. Both print to the terminal only and go to the session log; the agent never sees them, and both work while a turn or a `wait` is running.
