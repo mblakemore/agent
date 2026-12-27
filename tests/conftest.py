@@ -456,6 +456,25 @@ def _reset_tool_registry_session():
 
 
 @pytest.fixture(autouse=True)
+def _restore_agent_logger():
+    """A session started in a test attaches the agent's console and file handlers to the
+    process-wide "agent" logger, and its callbacks (often a mock, so "verbose") to agent._cb.
+    Left behind, together they print INFO lines to the stdout of every later test:
+    test_cli_list_json read one ahead of its JSON, only when both files ran before it."""
+    import logging
+    import agent as _agent
+    logger = logging.getLogger("agent")
+    handlers, level = list(logger.handlers), logger.level
+    cb = _agent._cb
+    yield
+    for h in [h for h in logger.handlers if h not in handlers]:
+        h.close()
+    logger.handlers[:] = handlers
+    logger.setLevel(level)
+    _agent._cb = cb
+
+
+@pytest.fixture(autouse=True)
 def _clear_agent_exported_env():
     """agent.py exports its command-line backend choices into os.environ for in-process
     tools and subagents (AGENT_BACKEND_OVERRIDES, AGENT_SUBAGENT_ARGS). Tests that drive
