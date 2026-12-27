@@ -151,7 +151,7 @@ class TestSetupChain(unittest.TestCase):
         return http
 
     def test_setup_offers_agent_chain_and_launches_when_ticked(self):
-        answers = iter(["", "", "5"])     # OpenAI-compatible, found server, tick "agent"
+        answers = iter(["", "", "6"])     # OpenAI-compatible, found server, tick "agent"
         with tempfile.TemporaryDirectory() as d, \
              mock.patch("agent_scaffold.run_agent_wizard") as agent_wiz:
             p = Path(d) / ".agent" / "config.json"

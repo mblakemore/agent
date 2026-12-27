@@ -181,12 +181,10 @@ DEFAULTS = {
         # F8a: sampling seed for reproducible runs (None = server default). Overridable per run
         # with --seed; honored by llama.cpp, warned-once-and-ignored by backends without one.
         "seed": None,
-        # Whether the MAIN loop generation may emit thinking. Default False: the
-        # design is no-thinking-in-main + the opt-in `think` tool, so the model
-        # chooses when to reason hard. Set True to let the main model think on
-        # every turn (bounded by max_tokens); the `think` tool stays available
-        # either way. Consumed at the main request_body (chat_template_kwargs).
-        "enable_thinking": False,
+        # Whether the MAIN loop generation may think before it answers. On by default
+        # since 2026-12-27; False leaves reasoning to the opt-in `think` tool, which is
+        # available either way. Consumed at the main request_body (chat_template_kwargs).
+        "enable_thinking": True,
     },
     # `think` tool depth->max_tokens budgets. Preset names are fixed
     # (brief/normal/deep); values are tunable per deployment (a fast small model
@@ -578,6 +576,23 @@ def generation_request_extras() -> dict:
     set (llama.cpp honors `seed` on /v1/chat/completions; absent = server default)."""
     seed = _cfg()["generation"].get("seed")
     return {"seed": int(seed)} if seed is not None else {}
+
+
+def thinking_enabled() -> bool:
+    """``generation.enable_thinking``: whether the main loop's requests ask for thinking."""
+    return bool(_cfg()["generation"].get("enable_thinking", True))
+
+
+def thinking_budget(max_tokens: int) -> int:
+    """The cap on one turn's thinking, in tokens. ``thinking_budget_tokens`` is read from
+    ``llamacpp.generation``, then from ``generation`` (beside ``enable_thinking``, where it is
+    easy to put). Unset: half of ``max_tokens``, because thinking counts against the reply and
+    a think that fills it leaves an empty turn. Negative: no cap sent, the server's applies."""
+    for block in ((_cfg().get("llamacpp") or {}).get("generation"), _cfg()["generation"]):
+        value = (block or {}).get("thinking_budget_tokens")
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return max_tokens // 2
 
 BEDROCK_DEFAULT_MODELS = {"main": "claude-v4.6-opus", "summary": "claude-v4.5-haiku"}
 AICOMMONS_DEFAULT_MODELS = {"main": "claude-v5.5-sonnet", "summary": "claude-v5.5-haiku"}

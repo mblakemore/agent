@@ -5831,8 +5831,7 @@ class _Run:
                 "top_k": self.top_k,
                 "presence_penalty": self.presence_penalty,
                 "max_tokens": _effective_max_tokens,
-                "chat_template_kwargs": {
-                    "enable_thinking": _config["generation"].get("enable_thinking", False)},
+                "chat_template_kwargs": {"enable_thinking": _cfg.thinking_enabled()},
                 **_cfg.generation_request_extras(),   # F8a: seed when configured
                 "cache_prompt": True,
                 "tools": self._session_tools,
@@ -5872,8 +5871,8 @@ class _Run:
                     try:
                         self.request_body.update(_main_backend.reasoning_extras(
                             _get_effort_for_role("main"),
-                            thinking=bool(_config["generation"].get("enable_thinking", False)),
-                            budget=_llama_gen.get("thinking_budget_tokens")))
+                            thinking=_cfg.thinking_enabled(),
+                            budget=_cfg.thinking_budget(self.request_body["max_tokens"])))
                     except Exception as _re:
                         self.log.debug("reasoning_effort skipped: %s", _re)
 

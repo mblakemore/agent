@@ -123,7 +123,7 @@ The `generation` block sets sampling for the main loop:
     "min_p": 0.0,
     "presence_penalty": 0.0,
     "seed": null,
-    "enable_thinking": false
+    "enable_thinking": true
   }
 }
 ```

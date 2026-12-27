@@ -63,7 +63,8 @@ Inference parameters forwarded to the LLM on every request. `--temperature`, `--
 | `min_p` | `0.0` | Min-P sampling (0 = disabled). |
 | `presence_penalty` | `0.0` | Penalise tokens already present in context. |
 | `seed` | `null` | Sampling seed for reproducible runs; `null` is the server's own default. Honoured by llama.cpp; a backend without a seed warns once and ignores it. |
-| `enable_thinking` | `false` | Whether the **main loop** may emit thinking. Default `false`: the design is no-thinking-in-main plus the opt-in [`think` tool](#think), so the model reasons hard only when it chooses to. Set `true` to let the main model think on every turn (bounded by `max_tokens`; the `think` tool stays available either way). On tasks a capable model handles, `true` is measurably slower (~2–6×) for no accuracy gain — reach for it on genuinely hard tasks, not as a default. Requires a thinking-capable model/server (e.g. Qwen3 with `llama-server --reasoning`). With it on, a role `effort` reaches llama.cpp as `reasoning_effort` ([`llamacpp`](#llamacpp)). |
+| `enable_thinking` | `true` | Whether the **main loop** thinks before it answers, every turn. On by default since 2026-12-27; `/setup` has a checkbox for it. Turns are slower with it (measured at about 2–6×, with no accuracy gain on tasks the model already handles), so set `false` where speed matters: the model can still reason through the opt-in [`think` tool](#think), which is available either way. Thinking counts against `max_tokens` and is capped by `thinking_budget_tokens` below. Needs a thinking-capable model and server (e.g. Qwen3 with `llama-server --reasoning`); others ignore it. It reaches `llamacpp` main backends only: AI Commons has its own `thinking` key. With it on, a role `effort` reaches llama.cpp as `reasoning_effort` ([`llamacpp`](#llamacpp)). |
+| `thinking_budget_tokens` | half of `max_tokens` | The cap on one turn's thinking on a `llamacpp` main backend. `llamacpp.generation.thinking_budget_tokens` is the same setting and wins if both are set; see [`llamacpp`](#llamacpp). |
 
 ## `think`
 
@@ -433,7 +434,7 @@ Extension keys sent only when the main backend's `kind` is `"llamacpp"`. They ar
 | --- | --- | --- |
 | `generation.repeat_penalty` | `1.1` | Repetition penalty. Unpenalised repetition on a small model can turn into a degeneration loop that eats the streaming deadline. |
 | `generation.repeat_last_n` | `256` | How many recent tokens the penalty considers. |
-| `generation.thinking_budget_tokens` | unset | When `generation.enable_thinking` is on, sent as `thinking_budget_tokens`: llama-server caps the thinking span at this many tokens (`0` ends it at once). Unset, the server's own `--reasoning-budget` applies. |
+| `generation.thinking_budget_tokens` | half of `max_tokens` | When `generation.enable_thinking` is on, sent as `thinking_budget_tokens`: llama-server caps the thinking span at this many tokens (`0` ends it at once). The default keeps half of the reply for the answer, since a think that fills the reply leaves an empty turn. `-1` sends no cap, so the server's own `--reasoning-budget` applies. Also read from the top-level `generation` block. |
 
 **Reasoning effort on llama.cpp.** When the main role has an `effort` (config, `--effort` or `/effort`) and `generation.enable_thinking` is `true`, each main-loop request carries a top-level `reasoning_effort`. The agent reads `GET /props` `chat_template_caps` once per backend and caches it: if the server does not report `supports_reasoning_effort` (older llama-server, or a template without effort levels), or `/props` fails (retried after a minute), nothing is sent. Otherwise the effort is mapped to the nearest of `reasoning_effort_levels` on the ladder `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, ties going up: with levels `low`, `high`, `xhigh` (Qwen4), `medium` sends `high` and `max` sends `xhigh`, so the server never 400s on a rejected level. With no effort set, or thinking off, the request is unchanged. Summary completions (thinking off) and the `think` tool (its own `depth` budget) send no effort.
 
@@ -449,7 +450,7 @@ Not part of `config.json`, but configuration an always-on agent carries. A monit
     "main":    { "kind": "llamacpp", "base_url": "http://127.0.0.1:8080" },
     "summary": { "kind": "llamacpp", "base_url": "http://127.0.0.1:8082", "enabled": true }
   },
-  "generation": { "temperature": 0.8, "enable_thinking": false },
+  "generation": { "temperature": 0.8, "enable_thinking": true },
   "think":      { "depths": { "brief": 2048, "normal": 4096, "deep": 16384 } },
   "context":    { "ctx_size": 32768 },
   "cycle":      { "max_turns": 50, "success_check": "pytest -q" },

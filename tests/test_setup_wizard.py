@@ -918,12 +918,28 @@ class TestWelcomeClaimGuard(unittest.TestCase):
         self.assertNotIn("cycle", self._run(""))
 
     def test_ticking_enables_with_two_blocks(self):
-        self.assertEqual(self._run("4")["cycle"]["claim_trace_max_blocks"], 2)
+        self.assertEqual(self._run("5")["cycle"]["claim_trace_max_blocks"], 2)
 
     def test_currently_on_is_preticked_and_unticking_writes_zero(self):
         on = {"cycle": {"claim_trace_max_blocks": 2}}
         self.assertEqual(self._run("", on)["cycle"]["claim_trace_max_blocks"], 2)
-        self.assertEqual(self._run("4", on)["cycle"]["claim_trace_max_blocks"], 0)
+        self.assertEqual(self._run("5", on)["cycle"]["claim_trace_max_blocks"], 0)
+
+
+class TestWelcomeThinking(unittest.TestCase):
+    """The checklist's thinking toggle: ticked unless the config turned it off."""
+
+    def _run(self, toggles, effective=None):
+        return TestWelcome._run(self, ["", "", toggles], multi_http(LOCAL2), effective)[1]
+
+    def test_on_by_default_and_unticking_turns_it_off(self):
+        self.assertIs(self._run("")["generation"]["enable_thinking"], True)
+        self.assertIs(self._run("4")["generation"]["enable_thinking"], False)
+
+    def test_a_config_with_it_off_stays_off_until_ticked(self):
+        off = {"generation": {"enable_thinking": False}}
+        self.assertIs(self._run("", off)["generation"]["enable_thinking"], False)
+        self.assertIs(self._run("4", off)["generation"]["enable_thinking"], True)
 
 
 class TestFreeToProbe(unittest.TestCase):

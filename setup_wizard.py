@@ -1552,12 +1552,17 @@ def run_welcome(config_path, effective_cfg=None, input_fn=None, print_fn=None,
                        "4 short requests" + ("" if local else " — billed on a paid API")))
     if ok and not ctx_known and kind in ("llamacpp", "foundry"):
         extras.append(("ctx", "Measure the context window", "⚠ can send millions of tokens"))
+    if kind == "llamacpp":      # generation.enable_thinking reaches only this kind
+        extras.append(("thinking", "Let the model think before it answers",
+                       "slower turns; needs a thinking model"))
     extras += [("claim", "Turn on the claim guard", "for coding projects"),
                ("agent", "Set up this folder as an agent", "git repo + AGENT.md")]
     keys = [k for k, _l, _h in extras]
     claim_on = int((effective_cfg.get("cycle") or {}).get("claim_trace_max_blocks", 0) or 0) > 0
+    think_on = bool((effective_cfg.get("generation") or {}).get("enable_thinking", True))
     default_on = {keys.index(k) for k in keys
-                  if (k == "speed" and local) or (k == "claim" and claim_on)}
+                  if (k == "speed" and local) or (k == "claim" and claim_on)
+                  or (k == "thinking" and think_on)}
     picked = {keys[i] for i in ui.checkboxes("Anything else? (all optional)",
                                              [(label, hint) for _k, label, hint in extras],
                                              default_on)}
@@ -1599,6 +1604,9 @@ def run_welcome(config_path, effective_cfg=None, input_fn=None, print_fn=None,
 
     cal_updates, _notes = calibrate(report, effective_cfg)
     updates.update(cal_updates)
+
+    if "thinking" in keys:
+        updates["generation"] = {"enable_thinking": "thinking" in picked}
 
     # Claim guard: blocks a "tests pass / committed" CLAIM with no matching tool
     # call. Right for coding; story prose can false-positive, so it stays opt-in.

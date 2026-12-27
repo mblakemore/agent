@@ -108,9 +108,11 @@ import logging  # noqa: E402
 import agent  # noqa: E402
 
 
-def _main_loop_body(effort, thinking, caps=QWEN_CAPS):
+def _main_loop_body(effort, thinking, caps=QWEN_CAPS, **gen_keys):
     gen = {"temperature": 0.7, "top_p": 0.9, "top_k": 40, "presence_penalty": 0.0,
-           "enable_thinking": thinking}
+           "enable_thinking": thinking, **gen_keys}
+    if thinking is None:
+        del gen["enable_thinking"]
     cfg = {"llm": {"model": "test-model"}, "generation": gen,
            "context": {"max_tokens": 4096, "ctx_size": 32768}}
     resp = MagicMock(status_code=200)
@@ -139,9 +141,35 @@ def test_main_loop_sends_mapped_effort():
 
 def test_main_loop_body_unchanged_without_effort():
     plain = _main_loop_body("", True)
-    assert "reasoning_effort" not in plain and "thinking_budget_tokens" not in plain
+    assert "reasoning_effort" not in plain
     off = _main_loop_body("high", False)
     assert "reasoning_effort" not in off
     unsupported = _main_loop_body("high", True, caps={})
     assert "reasoning_effort" not in unsupported
     assert set(plain) == set(unsupported)
+
+
+def test_thinking_is_on_by_default():
+    import agent_config
+    assert agent_config.DEFAULTS["generation"]["enable_thinking"] is True
+    assert _main_loop_body("", None)["chat_template_kwargs"] == {"enable_thinking": True}
+    off = _main_loop_body("", False)
+    assert off["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "thinking_budget_tokens" not in off
+
+
+def test_thinking_is_capped_at_half_the_reply_unless_set():
+    """A think that fills max_tokens leaves an empty turn, so an unset cap is not no cap."""
+    body = _main_loop_body("", True)
+    assert body["thinking_budget_tokens"] == body["max_tokens"] // 2 > 0
+    # beside enable_thinking, where a hand-written config puts it
+    assert _main_loop_body("", True, thinking_budget_tokens=500)["thinking_budget_tokens"] == 500
+    assert "thinking_budget_tokens" not in _main_loop_body("", True, thinking_budget_tokens=-1)
+
+
+def test_llamacpp_block_wins_over_generation():
+    import agent_config
+    cfg = {"generation": {"thinking_budget_tokens": 1},
+           "llamacpp": {"generation": {"thinking_budget_tokens": 2}}}
+    with patch.dict(agent_config.DEPS, {"config": lambda: cfg}):
+        assert agent_config.thinking_budget(100) == 2

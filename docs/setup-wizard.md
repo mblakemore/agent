@@ -27,6 +27,7 @@ Anything else? (all optional)
 [ ] Use a separate SUMMARY model   default: the same model
 [ ] Add an ADVISOR model           a bigger model the agent can consult
 [*] Check speed and tool calling   4 short requests
+[*] Let the model think before it answers   slower turns; needs a thinking model
 [ ] Turn on the claim guard        for coding projects
 [ ] Set up this folder as an agent git repo + AGENT.md
 ```
@@ -39,6 +40,7 @@ Everything after connecting is optional:
 
 - **Check speed and tool calling** sends four short completions, catching the one fatal problem early: a model or chat template that can't make tool calls. Ticked for a local server, unticked for a hosted one, where they're billed.
 - **Measure the context window** is offered only when the server doesn't report it. It sends test prompts of up to about 3.9M tokens in total, so it warns first and defaults to skipping; you can type a known size instead. Skipping keeps the default, and the agent recovers from overflow at run time anyway.
+- **Let the model think before it answers** sets `generation.enable_thinking`. Ticked unless your config turns it off; untick it for faster turns. Offered for an OpenAI-compatible server only, where the setting applies.
 - **Claim guard**: the end-of-response check that blocks a "verified/committed" claim with no matching tool call. Off by default (story prose can false-positive as a claim); turn it on for coding projects.
 - **Separate summary model**, **advisor**, and **set up this folder as an agent** (see [Agent scaffold](agent-scaffold.md)) each run their own short screen.
 
