@@ -97,8 +97,19 @@ class TestSharedSpinnerState(unittest.TestCase):
                 self.assertFalse(spinner._ticker_running)
 
     def test_frame_at_cycles(self):
-        frames = {spinner.frame_at(t / 10.0) for t in range(10)}
-        self.assertEqual(len(frames), len(spinner._BRAILLE))
+        self.addCleanup(spinner.set_style, "line")
+        for style, chars in spinner.STYLES.items():
+            spinner.set_style(style)
+            self.assertEqual({spinner.frame_at((t + 0.5) / 10.0) for t in range(20)}, set(chars))
+
+    def test_default_frames_are_ascii(self):
+        """A font without Braille drew hex-code boxes on a new machine (2026-12-27)."""
+        import agent_config
+        self.addCleanup(spinner.set_style, "line")
+        for name in (agent_config.DEFAULTS["preferences"]["spinner"], None, "nope", ["x"]):
+            spinner.set_style("braille")
+            spinner.set_style(name)
+            self.assertTrue(all(spinner.frame_at(t / 10.0).isascii() for t in range(10)))
 
 
 class TestToolbarStaysStable(unittest.TestCase):
@@ -179,6 +190,8 @@ class TestPromptMessageSpinner(unittest.TestCase):
         if not tui._AVAILABLE:
             self.skipTest("prompt_toolkit not installed")
         self.tui = tui
+        spinner.set_style("braille")    # frames these tests can find in the text
+        self.addCleanup(spinner.set_style, "line")
 
     def _session(self, partial=""):
         return self.tui.TuiSession(

@@ -88,6 +88,7 @@ except ImportError:
     # Circuit breaker not available - define dummy exception
     class CircuitBreakerError(Exception):
         pass
+import spinner as _spinner
 from spinner import StreamStatus
 from token_utils import count_tokens_from_message
 from tools import MAP_FN, tools, load_extra_tools
@@ -1069,6 +1070,7 @@ def _canonicalize_cwd(env=None, chdir=os.chdir, getcwd=os.getcwd):
 _CWD_CANONICALIZED = _canonicalize_cwd()
 
 _config = _cfg.load()
+_spinner.set_style((_config.get("preferences") or {}).get("spinner"))
 # A second execution of this file as a script while the imported `agent` module is
 # live (a test runner's runpy) must not re-register the modules' hooks from its own
 # throwaway namespace: the hooks would then read that namespace's state, not the

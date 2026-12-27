@@ -1,7 +1,7 @@
 """
 StreamStatus — visual feedback for model streaming.
 
-Phase 1 (waiting):   Aurora-pulsed braille spinner with elapsed time.
+Phase 1 (waiting):   Aurora-pulsed spinner with elapsed time.
 Phase 2 (streaming): Live token count + t/s in the terminal title bar.
 Phase 3 (done):      Dim summary line, terminal title reset.
 """
@@ -16,7 +16,17 @@ import theme
 RESET = theme.RESET
 CLEAR_LINE = theme.CLEAR_LINE
 
-_BRAILLE = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+# `preferences.spinner`. ASCII by default: a terminal font without the Braille block draws
+# each frame as a box with its hex code in it, and a program cannot ask which glyphs the
+# font has (over ssh the font is on the other machine).
+STYLES = {"line": "|/-\\", "braille": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"}
+_frames = STYLES["line"]
+
+
+def set_style(name):
+    """Use the frames of ``preferences.spinner``; an unknown name means the default."""
+    global _frames
+    _frames = STYLES.get(name if isinstance(name, str) else "", STYLES["line"])
 
 
 # ── Shared spinner state for prompt_toolkit hosts (live-input mode) ─────
@@ -32,8 +42,8 @@ _ticker_running = False
 
 
 def frame_at(elapsed):
-    """Braille frame for a given elapsed time (10 fps cycle)."""
-    return _BRAILLE[int(elapsed * 10) % len(_BRAILLE)]
+    """Spinner frame for a given elapsed time (10 fps cycle)."""
+    return _frames[int(elapsed * 10) % len(_frames)]
 
 
 def get_active():
@@ -201,7 +211,7 @@ class StreamStatus:
         i = 0
         while not self._stop.is_set():
             elapsed = time.monotonic() - self._start_time
-            frame = _BRAILLE[i % len(_BRAILLE)]
+            frame = _frames[i % len(_frames)]
             color = theme.pulse_escape(elapsed)
             reset = RESET if color else ""
             elapsed_txt = f"{elapsed:.1f}s"
