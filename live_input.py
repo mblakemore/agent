@@ -23,14 +23,16 @@ class LiveInput:
     """One live prompt. `start()` runs it on a daemon thread; `stop()` + `join()` end it;
     `borrowed_terminal()` suspends it around input()-style IO. `recorder` is the optional
     transcript proxy that mirrors what the prompt accepts; `cancel` stops a running turn
-    so an exit is prompt rather than waiting out a tool burst."""
+    so an exit is prompt rather than waiting out a tool burst; `restart(reason)` asks for the
+    re-exec that a typed /restart ends the session with."""
 
-    def __init__(self, tui_session, bus, log, *, recorder=None, cancel=None, patch_stdout=None):
+    def __init__(self, tui_session, bus, log, *, recorder=None, cancel=None, restart=None, patch_stdout=None):
         self.session = tui_session
         self.bus = bus
         self.log = log
         self.recorder = recorder
         self.cancel = cancel or (lambda: None)
+        self.restart = restart
         if patch_stdout is None:
             from prompt_toolkit.patch_stdout import patch_stdout
         self._patch_stdout = patch_stdout
@@ -116,6 +118,15 @@ class LiveInput:
                         # end this thread HERE — before the loop repaints a fresh prompt +
                         # toolbar the main thread is about to tear down.
                         if line.lower() in ("exit", "quit"):
+                            self.cancel()
+                            self.bus.put_user(EXIT_MARK)
+                            return
+                        # /restart is an exit that comes back. On the bus it would wait for the
+                        # whole run to end, like the other slash commands; it is typed because
+                        # the agent should stop what it is doing now.
+                        verb, _, reason = line.partition(" ")
+                        if verb.lower() == "/restart" and self.restart is not None:
+                            self.restart(reason.strip())
                             self.cancel()
                             self.bus.put_user(EXIT_MARK)
                             return

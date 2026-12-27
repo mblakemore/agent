@@ -285,3 +285,35 @@ def test_restart_resume_prompt_reads_the_config(monkeypatch):
     assert agent._restart_resume_prompt() == ""
     monkeypatch.setitem(agent._config, "preferences", {"restart_resume_prompt": "go on"})
     assert agent._restart_resume_prompt() == "go on"
+
+
+def test_calls_a_restart_cut_off_are_answered_as_interrupted():
+    def call(i):
+        return {"id": i, "type": "function", "function": {"name": "exec_command", "arguments": "{}"}}
+    history = [{"role": "user", "content": "go"},
+               {"role": "assistant", "content": "", "tool_calls": [call("a"), call("b"), call("c")]},
+               {"role": "tool", "tool_call_id": "a", "name": "exec_command", "content": "done"}]
+    agent._answer_cut_calls(history)
+    assert [m.get("tool_call_id") for m in history[2:]] == ["a", "b", "c"]
+    assert history[2]["content"] == "done" and all("Interrupted" in m["content"] for m in history[3:])
+    assert not agent._has_pending_tool_calls(history)
+    before = list(history)
+    agent._answer_cut_calls(history)
+    agent._answer_cut_calls([])
+    assert history == before
+
+
+def test_a_run_that_starts_as_restart_is_typed_does_not_clear_the_stop(monkeypatch, agent_loop_mocks):
+    """The flag may land between the queued message and the run it starts."""
+    import cancel
+    cancel.set_tui_mode(True)
+    try:
+        agent._request_restart(by="command")
+        cancel.request_cancel()
+        agent_loop_mocks.script([{"choices": [{"delta": {"content": "working"}}]}])
+        out = agent.run_agent_single([{"role": "user", "content": "x"}], {"text": "", "up_to": 0}, None, log,
+                                     0.7, 0.9, 40, 0.0, 512, 8000)
+        assert out == "cancelled"
+    finally:
+        cancel.set_tui_mode(False)
+        cancel.reset()

@@ -298,6 +298,24 @@ def _background_work_note(bg):
             f"If you need them, call wait(all_of=[{ids}]); otherwise reply again to finish without them.")
 
 
+def _answer_cut_calls(conversation_history):
+    """Give the calls of the last batch that a restart cut off a result saying so: the resumed
+    model must not take them for done, and strict templates reject an unanswered call."""
+    last = next((i for i in range(len(conversation_history) - 1, -1, -1)
+                 if conversation_history[i].get("role") == "assistant"), None)
+    if last is None:
+        return
+    done = {m.get("tool_call_id") for m in conversation_history[last + 1:] if m.get("role") == "tool"}
+    at = last + 1
+    while at < len(conversation_history) and conversation_history[at].get("role") == "tool":
+        at += 1
+    conversation_history[at:at] = [
+        {"role": "tool", "tool_call_id": tc.get("id"), "name": _get_tc_name(tc),
+         "content": "[Interrupted: the operator restarted the agent before this call finished. "
+                    "It may have run in part or not at all; check before relying on it.]"}
+        for tc in conversation_history[last].get("tool_calls") or [] if tc.get("id") not in done]
+
+
 def _has_pending_tool_calls(conversation_history):
     """True if the most recent assistant tool-call batch has any tool_call
     without a matching tool result — i.e. injecting a user turn now would
@@ -4158,7 +4176,8 @@ class _Session:
             # The prompt thread, the exit/borrow marks and the terminal borrow live in
             # live_input.py; this loop is the bus's single consumer.
             self._live_in = _live.LiveInput(self.tui_session, monitor_bus, self.log, recorder=self._recorder,
-                                       cancel=cancel_request)
+                                       cancel=cancel_request,
+                                       restart=lambda reason: _request_restart(by="command", reason=reason))
 
             def _dispatch_slash(_ui):
                 def _refresh_cb_log(new_log):
@@ -4379,6 +4398,9 @@ class _Session:
             # empty one, so -c starts fresh rather than resuming an older session).
             if self._async_summarizer:
                 self._async_summarizer.harvest(self.summary_state)
+            _answer_cut_calls(self.conversation_history)
+            if monitor_bus.has_pending():       # typed or reported just before: it comes along
+                _drain_monitor_injections(self.conversation_history)
             _save_checkpoint(self.conversation_history, self.summary_state, _CKPT_TURN["turn"], self.initial_files)
             _emit("on_notice", "info",
                   f"Restarting with -c ({_RESTART['by']}{': ' + _RESTART['reason'] if _RESTART['reason'] else ''})")
@@ -4724,7 +4746,8 @@ class _Run:
         # turn boundary — here, the single entry point every caller shares —
         # is where a stale flag is discarded. This also drops an esc-esc
         # pressed while idle at the prompt, which must not cancel the next turn.
-        if cancel_tui_mode():
+        # A /restart is not stale: it stops this run too.
+        if cancel_tui_mode() and not _RESTART["requested"]:
             cancel_reset()
 
         self.turn = self.start_turn
@@ -7189,7 +7212,8 @@ class _Run:
             )
             self.log.info("CANCELLED during tool execution")
             if self._async_summarizer:
-                self._async_summarizer.drain()
+                if not _RESTART["requested"]:       # a restart does not wait for a summary
+                    self._async_summarizer.drain()
                 self._async_summarizer.harvest(self.summary_state)
             _save_checkpoint(self.conversation_history, self.summary_state, self.turn, self.initial_files)
             return "cancelled"

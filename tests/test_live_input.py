@@ -84,3 +84,16 @@ def test_stop_ends_the_loop_before_the_next_prompt():
     gate.set()
     li.join(timeout=2)
     assert bus.items == ["late"] and not li.alive   # the line in flight is delivered, then it ends
+
+
+def test_restart_stops_the_run_at_once_and_is_never_text():
+    calls = []
+    items = _run(["/restart  new code", "never read"], cancel=lambda: calls.append("cancel"),
+                 restart=lambda reason: calls.append(reason))
+    assert items == [live_input.EXIT_MARK]
+    assert calls == ["new code", "cancel"]           # asked for before the run is told to stop
+
+
+def test_other_slash_lines_still_wait_for_the_boundary():
+    items = _run(["/restarting", "/verbose", EOFError()], restart=lambda r: 1 / 0)
+    assert items == ["/restarting", "/verbose", live_input.EXIT_MARK]
