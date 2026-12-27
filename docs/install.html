@@ -32,7 +32,7 @@
   <main id="main">
     <p class="eyebrow">Install</p>
 <h1>Install</h1>
-<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/install.md"><code>docs/install.md</code></a> · last changed 2026-10-25 (2028584)</p>
+<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/install.md"><code>docs/install.md</code></a> · last changed 2026-12-27 (4e56a91)</p>
 <p><code>agent.py</code> is cross-platform Python. Installing it is separate from getting a model server
 running — that is <a href="setup.html">Setup</a>.</p>
 <p>It needs Python 3.10 or newer: Ubuntu 22.04+, Debian 12+, or a Homebrew or python.org Python
@@ -48,6 +48,9 @@ on macOS.</p>
    the system Python, so it works on PEP 668 "externally managed" systems (Ubuntu 24.04,
    Debian 12, Homebrew Python) without <code>--break-system-packages</code>.</li>
 <li>Checks that <code>agent.py</code> starts.</li>
+<li>On Linux, checks that some font has the Braille characters the spinner is drawn with, and
+   offers to install <code>fonts-dejavu-core</code> with apt if none does. Without it the agent uses a plain
+   ASCII spinner.</li>
 <li>Adds an <code>agent</code> alias that runs the venv's Python on <code>agent.py</code>. The alias goes into
    <code>~/.bashrc</code> for bash, <code>~/.zshrc</code> for zsh, or <code>~/.bash_profile</code> for bash on macOS. You don't
    need to activate the venv.</li>
@@ -77,7 +80,7 @@ is replaced, not duplicated. <code>/alias</code> inside the agent writes the sam
 </tr>
 <tr>
 <td><code>--yes</code></td>
-<td>Install a missing <code>python3.X-venv</code> or <code>python3-pip</code> with apt without asking.</td>
+<td>Install a missing <code>python3.X-venv</code>, <code>python3-pip</code> or <code>fonts-dejavu-core</code> with apt without asking.</td>
 </tr>
 </tbody>
 </table></div>
