@@ -964,6 +964,48 @@
       ],
       "title": "Advisor call outcomes/min (by kind)",
       "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineInterpolation": "stepAfter"
+          },
+          "unit": "short"
+        }
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 57
+      },
+      "id": 20,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (instance, tool, outcome) (agentpy_malformed_calls_total{instance=~\"$instance\"})",
+          "legendFormat": "{{instance}} {{tool}} {{outcome}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Malformed tool calls (since each agent started)",
+      "type": "timeseries",
+      "description": "Tool calls the model garbled. repaired: fixed and run; dropped: refused with an error; cut_off: the reply ended inside the call. A running total, because rate() misses the first event of a series."
     }
   ],
   "refresh": "10s",

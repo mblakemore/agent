@@ -86,9 +86,15 @@ ts("Cycle duration (p50 / p95)", [
     (f"histogram_quantile(0.95, sum by (le) (rate(agentpy_cycle_duration_seconds_bucket[{RI}])))", "p95")],
    12, 12, unit="s")
 
-# Row 4 — per-agent liveness table
+# Row 4 — garbled tool calls. The running total, not a rate: these are rare, and rate() does
+# not see the first one (the series starts at 1).
+ts("Malformed tool calls (since each agent started)", [
+    ("sum by (instance, tool, outcome) (agentpy_malformed_calls_total)",
+     "{{instance}} {{tool}} {{outcome}}")], 0, 20, 24)
+
+# Row 5 — per-agent liveness table
 P({"type": "table", "title": "Agents — seconds since last activity",
-   "gridPos": {"x": 0, "y": 20, "w": 24, "h": 8},
+   "gridPos": {"x": 0, "y": 28, "w": 24, "h": 8},
    "targets": [{"refId": "A", "instant": True, "format": "table",
                 "expr": "time() - agentpy_last_seen_timestamp_seconds"}],
    "transformations": [{"id": "organize", "options": {

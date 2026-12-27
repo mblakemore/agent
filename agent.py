@@ -4715,6 +4715,16 @@ def _get_tc_name(tc):
     return tc.function.name if hasattr(tc, 'function') else tc["function"]["name"]
 
 
+def _count_malformed(tc, outcome):
+    """Count a garbled call in the telemetry. A name that is no tool here is text the model
+    made up: it counts as "unknown" and is not sent."""
+    try:
+        name = _registry.resolve(_get_tc_name(tc))
+    except Exception:
+        name = None
+    telemetry.record_malformed_call(name or "unknown", outcome)
+
+
 _NEXT = object()   # a step's answer: go to the next turn
 _BREAK = object()  # a call's answer: no more calls this turn
 
@@ -6542,6 +6552,9 @@ class _Run:
             if _cut_tool_names:
                 self.log.info("Response cut off (%s) mid tool call — dropping %d incomplete call(s): %s",
                             "wall" if self._wall_cut else "max_tokens", len(_cut_tool_names), _cut_tool_names)
+                for _tc in self.tool_calls:
+                    if _tc not in _kept:
+                        _count_malformed(_tc, "cut_off")
                 _cut_doing = _cut_target(next(tc for tc in self.tool_calls if tc not in _kept))
                 self.tool_calls = _kept
         # Nothing usable came of the reply: a call cut in half, or thinking that filled it.
@@ -7344,6 +7357,7 @@ class _Run:
     def _parse_call(self, tool_call):
         """Name, arguments and id of one call; the garbled shapes answer with an error and
         False (the call is skipped). Returns True for a call to run."""
+        _repaired = False
         try:
             if hasattr(tool_call, 'function'):
                 self.func_name = tool_call.function.name
@@ -7375,7 +7389,9 @@ class _Run:
             # Repair the JSON (truncation, a trailing comma, single quotes),
             # else salvage the garbled shapes (e.g. "write**,content:")
             self.func_args = _ta.repair_tool_args(self.func_name, self.raw_args, self.log)
+            _repaired = self.func_args is not None
             if self.func_args is None:
+                _count_malformed(tool_call, "dropped")
                 self.log.error("Unsalvageable tool args: %s | raw: %s", self.func_name, self.raw_args)
                 self._garbled_count += 1
                 self.conversation_history.append({
@@ -7386,6 +7402,7 @@ class _Run:
                 })
                 return False
         except Exception as e:
+            _count_malformed(tool_call, "dropped")
             self.log.error("Error parsing tool call: %s | raw: %s", e, tool_call)
             self._garbled_count += 1
             return False
@@ -7407,6 +7424,7 @@ class _Run:
             )
             telemetry.record_tool_call(self.func_name + ":rejected_harmony_token")
             telemetry.record_patch_event("harmony_reject", kind="rejected")
+            _count_malformed(tool_call, "dropped")
             self._patch_telemetry["harmony_reject"] += 1
             self._garbled_count += 1
             self.conversation_history.append({
@@ -7468,6 +7486,7 @@ class _Run:
             action = self.func_args.get("action", "")
             if action in ("read", "write", "insert", "append", "delete") and "path" not in self.func_args:
                 self.log.warning("Sanitized file call missing 'path' — returning error")
+                _count_malformed(tool_call, "dropped")
                 self._garbled_count += 1
                 self.conversation_history.append({
                     "role": "tool", "tool_call_id": self.tool_id,
@@ -7506,6 +7525,7 @@ class _Run:
                 self.log.warning("G.01-exec: garbled exec_command — keys=%r",
                             list(self.func_args.keys())[:3])
                 telemetry.record_patch_event("g01_exec", kind="fired")
+                _count_malformed(tool_call, "dropped")
                 return False
 
         # R.01 — node runtime used to execute a .py file.
@@ -7527,6 +7547,8 @@ class _Run:
                 })
                 self.log.warning("R.01: node used on .py file — %r", _r01_cmd[:80])
                 return False
+        if _repaired:
+            _count_malformed(tool_call, "repaired")
         return True
 
     def _dedup_hit(self):

@@ -293,6 +293,7 @@ class TestDisabledNoOps(_BaseTelemetryTest):
         telemetry.record_error("ValueError")
         telemetry.record_tool_call("exec_command")
         telemetry.record_tool_error("exec_command", "execution_error")
+        telemetry.record_malformed_call("exec_command", "dropped")
         telemetry.record_hallucination()
         telemetry.record_summary()
         telemetry.record_context_size(12345)

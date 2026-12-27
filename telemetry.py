@@ -45,6 +45,7 @@ _errors: Any = None
 _cycle_duration: Any = None
 _tool_calls: Any = None
 _tool_errors: Any = None
+_malformed_calls: Any = None
 _hallucinations: Any = None
 _summaries: Any = None
 _context_size: Any = None
@@ -129,7 +130,7 @@ def init() -> bool:
     global _cycles, _tokens, _errors, _cycle_duration
     global _turns, _turn_duration, _turn_tool_calls, _turn_tokens
     global _tool_calls, _tool_errors, _hallucinations, _summaries, _context_size
-    global _patch_events
+    global _patch_events, _malformed_calls
 
     if not _truthy(os.environ.get("AGENTPY_TELEMETRY")):
         _enabled = False
@@ -197,6 +198,10 @@ def init() -> bool:
     _tool_errors = meter.create_counter(
         "agentpy_tool_errors",
         description="tool invocation errors by tool name",
+    )
+    _malformed_calls = meter.create_counter(
+        "agentpy_malformed_calls",
+        description="tool calls the model garbled, by tool and outcome",
     )
     _hallucinations = meter.create_counter(
         "agentpy_hallucinations",
@@ -391,6 +396,17 @@ def record_tool_error(name: str, kind: str) -> None:
         _tool_errors.add(1, {"tool": name, "kind": kind})
     except Exception:
         logger.debug("telemetry.record_tool_error failed", exc_info=True)
+
+def record_malformed_call(tool: str, outcome: str) -> None:
+    """Record a garbled tool call: "repaired" (it ran), "dropped" (refused with an error) or
+    "cut_off" (the reply ended inside it). Pass a known tool name, never text from the model.
+    No-op when telemetry is disabled."""
+    if not _enabled or _malformed_calls is None:
+        return
+    try:
+        _malformed_calls.add(1, {"tool": tool, "outcome": outcome})
+    except Exception:
+        logger.debug("telemetry.record_malformed_call failed", exc_info=True)
 
 def record_hallucination() -> None:
     """Record a hallucination guard firing. No-op when telemetry is disabled."""
