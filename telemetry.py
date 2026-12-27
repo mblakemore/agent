@@ -35,6 +35,8 @@ _provider: Any = None
 _meter: Any = None
 _enabled: bool = False
 _verbose: bool = False
+_sent_ok: bool = False       # the newest upload was accepted by the receiver
+on_change: Any = None        # called (from the export thread) when that changes; the TUI redraws
 
 # Counters / histograms. Created in ``init()`` when base is enabled.
 _cycles: Any = None
@@ -70,6 +72,40 @@ def _truthy(val: Optional[str]) -> bool:
     if val is None:
         return False
     return val.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def working() -> bool:
+    """True while telemetry is on and the newest upload was accepted. False until the first
+    one (up to 15 s after the start) and from a failed one until the next that gets through."""
+    return _enabled and _sent_ok
+
+
+def _note_result(ok: bool) -> None:
+    global _sent_ok
+    if ok == _sent_ok:
+        return
+    _sent_ok = ok
+    try:
+        if on_change is not None:
+            on_change()
+    except Exception:
+        logger.debug("telemetry.on_change failed", exc_info=True)
+
+
+def _watch_results(exporter: Any) -> None:
+    """Record what each upload came to: the SDK's own error lines are silenced below, so
+    nothing else would show that a wrong address drops everything."""
+    export = exporter.export
+
+    def watched(*args, **kwargs):
+        ok = False
+        try:
+            result = export(*args, **kwargs)
+            ok = getattr(result, "name", "") == "SUCCESS"
+            return result
+        finally:
+            _note_result(ok)
+    exporter.export = watched
 
 
 def _default_instance() -> str:
@@ -135,6 +171,7 @@ def init() -> bool:
         }
     )
     exporter = OTLPMetricExporter(endpoint=endpoint)
+    _watch_results(exporter)
     reader = PeriodicExportingMetricReader(
         exporter, export_interval_millis=_EXPORT_INTERVAL_MS
     )

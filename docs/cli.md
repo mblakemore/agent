@@ -38,7 +38,7 @@ Press **Escape twice** within 400ms to cancel a streaming response.
 
 The default TUI (`prompt_toolkit`) provides:
 
-- **Bottom toolbar** — `cwd · model · message count · context ~% · verbose state`
+- **Bottom toolbar** — `cwd · model · verbose state`. The second line has the full folder path, followed by `| T` while telemetry is on and the receiver accepted the newest upload (sent every 15 seconds)
 - **Completion** for slash commands (`/he<Tab>`) and `@path` file refs (`@src/<Tab>`)
 - **Input history** navigable with ↑ / ↓
 - **Key bindings**: `Enter` submits, `Ctrl-N` inserts a literal newline. `F2` prints what the agent is doing from the loop's own record: the turn, the tool call in flight with its full arguments (the tool line in the scrollback is shortened), the last reply and the last tool result. `F3` asks the summary model for a short read of the transcript tail. Both print to the terminal only and go to the session log; the agent never sees them, and both work while a turn or a `wait` is running.
@@ -92,7 +92,7 @@ Settings that belong to the machine or the launch rather than the project live i
 | `AGENT_DISABLE_MEM_TRIM=1` | Skip the per-turn `gc` and `malloc_trim` (for measuring their effect). |
 | `AGENT_FOLD_SYSTEM`, `AGENT_CACHE_DIR` | The workaround for backends that drop `system` messages, and where its probe result is cached. See [Claude Code gateway](claude-code-gateway.md#backends-that-silently-drop-system-messages); it applies to the main loop as well. |
 | `CC_GATEWAY_*` | Retry and timeout settings of the Claude Code gateway, on [its page](claude-code-gateway.md#resilience-for-slow-or-flaky-backends). |
-| `AGENTPY_TELEMETRY=1` | Export OTLP metrics (needs the `opentelemetry` packages, which `./install.sh --telemetry` installs; without them a warning and no metrics). Can also be set in the [`env`](config-reference.md#env) block of `.agent/config.json`. `AGENTPY_TELEMETRY_OTLP_ENDPOINT` (default `http://localhost:9090/api/v1/otlp/v1/metrics`, a Prometheus OTLP receiver), `AGENTPY_TELEMETRY_JOB` (service name, default `agentpy`), `AGENTPY_TELEMETRY_INSTANCE` (default `<host>-<folder>`, set it when several agents run from one folder) and `AGENTPY_TELEMETRY_VERBOSE=1` (adds per-turn histograms). |
+| `AGENTPY_TELEMETRY=1` | Export OTLP metrics (needs the `opentelemetry` packages, which `./install.sh --telemetry` installs; without them a warning and no metrics). `| T` after the folder in the bottom toolbar shows that uploads arrive. Can also be set in the [`env`](config-reference.md#env) block of `.agent/config.json`. `AGENTPY_TELEMETRY_OTLP_ENDPOINT` (default `http://localhost:9090/api/v1/otlp/v1/metrics`, a Prometheus OTLP receiver), `AGENTPY_TELEMETRY_JOB` (service name, default `agentpy`), `AGENTPY_TELEMETRY_INSTANCE` (default `<host>-<folder>`, set it when several agents run from one folder) and `AGENTPY_TELEMETRY_VERBOSE=1` (adds per-turn histograms). |
 | `AICOMMONS_BASE_URL`, `AICOMMONS_API_KEY`, `AICOMMONS_MODEL_CATALOG` | The AI Commons gateway's credentials and model catalog, on [its page](aicommons.md#credentials). |
 | `BEDROCK_API_URL`, `BEDROCK_API_KEY` | Legacy Bedrock gateway URL and key — fallback when the keystore has no `up` entries. |
 | `AGENT_BEDROCK_STORE` | Override path to the `bedrock_creds.json` keystore (shared with AI Commons). |

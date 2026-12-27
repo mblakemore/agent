@@ -37,6 +37,7 @@ from typing import Callable
 
 import cancel
 import spinner as _spinner
+import telemetry
 import theme as _theme
 from callbacks import TerminalCallbacks
 
@@ -358,6 +359,7 @@ if _AVAILABLE:
                 enable_history_search=True,
                 history=InMemoryHistory(),
             )
+            telemetry.on_change = self._session.app.invalidate   # thread-safe; an idle bar redraws
             if enable_cancel_key:
                 # Shorten the parser's lone-ESC flush so the double-press
                 # lands fast (default 0.5s made even the eager binding lag).
@@ -817,9 +819,13 @@ if _AVAILABLE:
 
             # Second line: full working directory on the left, TUI key
             # hints right-aligned. Leading `: ` distinguishes the
-            # toolbar from a bash prompt.
+            # toolbar from a bash prompt. `| T`: metrics are arriving.
             full_cwd = _shorten_cwd(os.getcwd())
-            cwd_text = f" : {full_cwd} "
+            mark = "| T " if telemetry.working() else ""
+            room = max(8, width - len(" :  ") - len(mark))
+            if len(full_cwd) > room:            # keep the folder's end, and the mark, in view
+                full_cwd = "…" + full_cwd[-(room - 1):]
+            cwd_text = f" : {full_cwd} {mark}"
             right2 = "enter submit  │  ctrl-N newline  │  ↑↓ history "
             cwd_pad = max(1, width - len(cwd_text) - len(right2))
             second = (
