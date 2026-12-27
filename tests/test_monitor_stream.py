@@ -61,14 +61,27 @@ def test_a_burst_printed_together_is_one_item():
     assert collect(1.0, want=1) == ["a\nb\nc"]
 
 
-def test_lines_that_keep_arriving_are_paced_by_the_interval():
-    monitor_bus.arm("s", "for i in $(seq 1 20); do echo $i; sleep 0.05; done; sleep 5",
-                    stream=True, interval=0.4)
-    items = collect(2.0)
-    lines = [ln for it in items for ln in it.split("\n")]
-    assert lines == [str(i) for i in range(1, 21)]      # nothing lost, order kept
-    assert items[0] == "1"                              # the first goes at once
-    assert 2 <= len(items) <= 5                         # about one item per 0.4 s, not 20
+def test_lines_that_keep_arriving_are_paced_by_the_interval(tmp_path):
+    """Written so a busy machine cannot fail it: the test prints the next line only when it is
+    ready to, and pacing is checked as "never faster than the interval"."""
+    fifo = tmp_path / "in"
+    os.mkfifo(fifo)
+    monitor_bus.arm("s", f"exec cat {fifo}", stream=True, interval=0.4)
+    with open(fifo, "w", buffering=1) as w:
+        began = time.monotonic()
+        w.write("1\n")
+        items = collect(10, want=1)
+        assert items == ["1"]                           # sent by itself, not held for more
+        n, end = 1, time.monotonic() + 20
+        while len(items) < 4 and time.monotonic() < end:
+            n += 1
+            w.write(f"{n}\n")                           # lines keep coming all the while
+            items += collect(0.05)
+        took = time.monotonic() - began
+        assert 4 <= len(items) <= 1 + took / 0.4        # each 0.4 s or more after the last
+        while "\n".join(items).count("\n") + 1 < n and time.monotonic() < end:
+            items += collect(0.05)
+    assert "\n".join(items).split("\n") == [str(i) for i in range(1, n + 1)]  # none lost, in order
 
 
 def test_the_interval_has_a_floor_and_a_stream_needs_a_command(tmp_path):
