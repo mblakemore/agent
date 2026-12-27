@@ -2,6 +2,8 @@
 import os
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
@@ -230,6 +232,8 @@ def test_main_checks_only_at_a_terminal(monkeypatch, argv, tty, setting, by, exp
     monkeypatch.setattr(sys.stdout, "isatty", lambda: tty, raising=False)
     monkeypatch.setattr(agent, "run_agent_interactive", lambda **k: None)
     monkeypatch.setattr(U, "at_startup", lambda on, ask, say: seen.append((on, ask)))
+    watched = []
+    monkeypatch.setattr(U, "watch", watched.append)
     monkeypatch.setitem(agent._config["preferences"], "auto_update", setting)
     monkeypatch.setenv("AGENTPY_RESTART_BY", by)
     monkeypatch.setattr(agent, "_AUTO_MODE", False)
@@ -238,6 +242,7 @@ def test_main_checks_only_at_a_terminal(monkeypatch, argv, tty, setting, by, exp
     except SystemExit:
         pass
     assert seen == expected and "AGENTPY_RESTART_BY" not in os.environ
+    assert watched == ([6] if expected and setting else [])
 
 
 def test_a_restart_says_who_asked(monkeypatch):
@@ -247,3 +252,135 @@ def test_a_restart_says_who_asked(monkeypatch):
     monkeypatch.setattr(restart_state.os, "execv", lambda *a: None)
     restart_state.exec_restart()
     assert os.environ["AGENTPY_RESTART_BY"] == "tool"
+
+
+# ── in the background ─────────────────────────────────────────────────────────
+
+@pytest.fixture
+def bg(repo, monkeypatch):
+    monkeypatch.setattr(U, "_notice", "")
+    monkeypatch.setattr(U, "_failed", set())
+    monkeypatch.setattr(U, "on_change", None)
+    return repo
+
+
+def test_a_due_look_pulls_and_says_so(bg):
+    up, mine = bg
+    started = head(mine)
+    changes = []
+    U.on_change = lambda: changes.append(U.notice())
+    U.look(started, 6)
+    assert U.notice() == ""
+    commit(up, mod__py=edit(0, "x0 = 'new'\n"))
+    U.look(started, 6)                              # fetched a moment ago: not due
+    assert head(mine) == started and U.notice() == ""
+    U.look(started, 1e-9)
+    assert head(mine) == head(up) and U.notice() == U.APPLIED
+    U.look(started, 6)
+    assert changes == [U.APPLIED]
+
+
+def test_what_another_agent_pulled_is_noticed_without_a_fetch(bg):
+    up, mine = bg
+    started = head(mine)
+    commit(up, mod__py=edit(0, "x0 = 'new'\n"))
+    git(mine, "pull", "-q")
+    U.look(started, 0)
+    assert U.notice() == U.APPLIED
+    U.look(head(mine), 0)                           # an agent started since runs the new code
+    assert U.notice() == ""
+
+
+def test_a_docs_only_update_says_nothing(bg):
+    up, mine = bg
+    started = head(mine)
+    commit(up, README__md="new")
+    U.look(started, 1e-9)
+    assert head(mine) == head(up) and U.notice() == ""
+
+
+@pytest.mark.parametrize("change", [{"mod__py": edit(0, "x0 = 'new'\n")}, {"requirements__txt": "requests\nmore\n"}])
+def test_an_update_that_needs_the_user_waits_for_the_restart(bg, change):
+    up, mine = bg
+    started = head(mine)
+    (mine / "mod.py").write_text(edit(11, "x11 = 'mine'\n"))
+    commit(up, **change)
+    U.look(started, 1e-9)
+    assert U.notice() == U.WAITING and head(mine) == started
+    assert (mine / "mod.py").read_text() == edit(11, "x11 = 'mine'\n")
+    U.look(started, 6)
+    assert U.notice() == U.WAITING                  # and it stays until something changes
+
+
+def test_a_version_that_does_not_start_is_tried_once(bg, monkeypatch):
+    up, mine = bg
+    started = head(mine)
+    commit(up, agent__py="import not_there\n")
+    tries, real = [], U._starts
+    monkeypatch.setattr(U, "_starts", lambda: tries.append(1) or real())
+    U.look(started, 1e-9)
+    U.look(started, 1e-9)
+    assert len(tries) == 1 and head(mine) == started and U.notice() == ""
+
+
+def test_a_look_during_another_agents_update_changes_nothing(bg):
+    fcntl = pytest.importorskip("fcntl")
+    up, mine = bg
+    started = head(mine)
+    commit(up, mod__py=edit(0, "x0 = 'new'\n"))
+    git(mine, "pull", "-q")
+    with open(mine / ".git" / "agent-update.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        U.look(started, 0)
+        assert U.notice() == ""
+    U.look(started, 0)
+    assert U.notice() == U.APPLIED
+
+
+def test_the_thread_looks_and_an_exit_waits_only_for_a_move(bg, monkeypatch):
+    _up, mine = bg
+    looked, said = threading.Event(), []
+    monkeypatch.setattr(U, "LOOK_S", 0.01)
+    monkeypatch.setattr(U, "_thread", None)
+    monkeypatch.setattr(U, "_stop", threading.Event())
+    monkeypatch.setattr(U, "_load_the_rest", lambda: None)
+
+    def slow(started, hours):
+        assert started == head(mine) and hours == 6
+        U._applying.set()
+        looked.set()
+        time.sleep(0.2)
+        U._applying.clear()
+    monkeypatch.setattr(U, "look", slow)
+    U.watch(6)
+    assert looked.wait(10)
+    U._thread.join(0)
+    U.finish(said.append)
+    U._thread.join(10)
+    assert not U._thread.is_alive() and not U._applying.is_set() and len(said) <= 1
+
+
+def test_every_late_module_is_loaded_before_an_update(monkeypatch):
+    code = ("import sys, agent, auto_update as U; U._load_the_rest(); "
+            "print([f.stem for f in U.ROOT.glob('*.py') if f.stem not in sys.modules])")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                         cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    assert out.stdout.strip().splitlines()[-1] == "[]", out.stderr[-500:]
+
+
+@pytest.mark.parametrize("columns", [160, 60])
+def test_the_footer_shows_it(monkeypatch, columns):
+    from unittest import mock
+    pytest.importorskip("prompt_toolkit")
+    import tui
+    from prompt_toolkit.formatted_text import to_formatted_text
+    monkeypatch.setattr(U, "_notice", U.APPLIED)
+    monkeypatch.setattr(tui, "_shorten_cwd", lambda p: "/long" * 9 + "/echo")
+    monkeypatch.setattr(os, "get_terminal_size", lambda *a: os.terminal_size((columns, 24)))
+    s = tui.TuiSession(history=[], summary_state={"text": "", "up_to": 0}, config={}, ctx_size=1000,
+                       cb=mock.Mock(verbose=False), estimate_tokens=lambda m: 1)
+    line = "".join(t[1] for t in to_formatted_text(s._toolbar())).split("\n")[1]
+    assert "/echo | Updates applied, use /restart " in line and len(line) <= max(columns, 160)
+    assert ("enter submit" in line) == (columns == 160)
+    if columns == 60:
+        assert len(line.rstrip()) <= 60

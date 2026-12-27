@@ -67,6 +67,15 @@ with `-a` or `-r` and piped runs never update. Your changes to the source are ke
 | A file git doesn't track where the update brings one | No update until you rename yours. |
 | Commits of your own on the branch | No update once the remote has new commits too; it tells you to combine them by hand. |
 
+While a session runs, it checks again in the background, every 6 hours
+([`preferences.auto_update_hours`](config-reference.md#preferences)). A new version is pulled in
+without interrupting anything, and the bottom toolbar shows **Updates applied, use /restart**: the
+session keeps running the old version until then. If the update needs you first, because it
+changes files you changed or needs other Python packages, nothing is touched and the toolbar shows
+**Update available, use /restart**. Several agents can run from one checkout: whichever pulls, the
+others notice within 10 minutes that the code on disk is newer than theirs and show it too. A pull
+that changes only docs or tests shows nothing.
+
 After a restart the model asked for, nobody may be there to answer, so a question means no update.
 
 If the new version needs other Python packages, they are installed into the venv first. Outside a

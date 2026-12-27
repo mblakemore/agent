@@ -4296,6 +4296,7 @@ class _Session:
 
     def _blocking_loop(self):
         """The blocking prompt loop (no TUI, or live input off)."""
+        self._update_said = ""
         while not self._skip_blocking and not _RESTART["requested"]:
             # Monitor idle-wake pre-check (TUI only): if a monitor queued output
             # while we were between prompts, inject and run it before blocking on
@@ -4311,6 +4312,11 @@ class _Session:
                 if self.tui_session is not None:
                     self.user_input = self.tui_session.prompt()
                 else:
+                    import auto_update
+                    if auto_update.notice() != self._update_said:    # no footer here: a line, once
+                        self._update_said = auto_update.notice()
+                        if self._update_said:
+                            _emit("on_notice", "info", self._update_said)
                     self.user_input = input("\nYou: ").strip()
             except EOFError:
                 break
@@ -9075,8 +9081,12 @@ def main():
     _restarted_by = os.environ.pop("AGENTPY_RESTART_BY", "")
     if not args.auto and args.repeat is None and sys.stdin.isatty() and sys.stdout.isatty():
         import auto_update
-        auto_update.at_startup((_config.get("preferences") or {}).get("auto_update") is True,
+        _prefs = _config.get("preferences") or {}
+        auto_update.at_startup(_prefs.get("auto_update") is True,
                                ask=_restarted_by != "tool", say=_say_before_session)
+        if _prefs.get("auto_update") is True:
+            _hours = _prefs.get("auto_update_hours", 6)
+            auto_update.watch(_hours if isinstance(_hours, (int, float)) else 6)
 
     if args.repeat is not None:
         n = args.repeat
@@ -9106,6 +9116,8 @@ def main():
             result_file=args.result_file,
             **({"rollback": args.rollback} if args.rollback else {}),
         )
+    if "auto_update" in sys.modules:
+        sys.modules["auto_update"].finish()
     if _RESTART["requested"]:
         _exec_restart()   # never returns
     # F6: in -a / -r mode, say how the run ended in a form a supervisor can classify and exit

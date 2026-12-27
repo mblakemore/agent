@@ -231,6 +231,8 @@ DEFAULTS = {
         # (auto_update.py). Files the user changed are kept or asked about. The setup
         # wizard asks; off until someone says yes.
         "auto_update": False,
+        # With auto_update: hours between background fetches while a session runs. 0 = none.
+        "auto_update_hours": 6,
         # T5.14 Option B — when true, the framework prepends a system-prompt
         # directive recommending file(action='edit') over heredoc rewrites
         # for existing-file modifications. Off by default so existing agents

@@ -12,21 +12,45 @@ changes to the source are the thing to protect:
   the branch, stop the update.
 
 If the new version does not start, everything is put back. No failure here stops a session.
+
+While a session runs, a background thread (`watch`) does the same now and then, but only what
+needs no one: no questions, no package installs. It also compares the code on disk with the code
+this process started from, because another agent running from the same checkout may have been the
+one that pulled. `notice()` is what the footer then says.
 """
 import contextlib
+import importlib
+import logging
 import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 MARK = "AGENTPY_UPDATED"        # set for the re-executed process: "<old>..<new>"
 FETCH_TIMEOUT_S = 15
+LOOK_S = 600                    # between looks at the checkout (local, cheap); fetches are rarer
+APPLIED = "Updates applied, use /restart"
+WAITING = "Update available, use /restart"
+
+on_change = None                # called from the thread when notice() changes; the TUI redraws
+log = logging.getLogger("agent")
+_notice = ""
+_failed = set()                 # versions that did not start here: the background leaves them be
+_applying = threading.Event()   # the checkout is being moved
+_stop = threading.Event()
+_thread = None
 
 
 class Stop(Exception):
     """No update this time; the text says why ("" = nothing worth saying)."""
+
+
+class NeedsPerson(Stop):
+    """An update is there, but the user has to be asked something first."""
 
 
 def _env():
@@ -189,6 +213,7 @@ def _apply(old, new, files, merged):
         for f, data in (merged or {}).items():
             (ROOT / f).write_bytes(data)
         if not _starts():
+            _failed.add(new)
             raise Stop("the new version did not start here"
                        + (" with your changes" if merged else ""))
     except BaseException as e:
@@ -219,11 +244,13 @@ def _lock():
         yield
 
 
-def _update(ask, ui, say):
+def _update(ask, ui, say, background=False):
     waiting = _incoming()
     if not waiting:
         return None
     old, new, count = waiting
+    if background and new in _failed:
+        raise Stop("the new version did not start here before")
     theirs = set(_paths("diff", "--name-only", "--no-renames", "-z", old, new))
     mine = _paths("diff", "--name-only", "--no-renames", "-z", "HEAD")
     known = set(_paths("ls-tree", "-r", "--name-only", "-z", "HEAD"))
@@ -234,7 +261,7 @@ def _update(ask, ui, say):
     merged, how = None, ""
     if both:
         if not ask:
-            raise Stop(f"{count} new commit(s) change files you changed too ({_names(both)}); "
+            raise NeedsPerson(f"{count} new commit(s) change files you changed too ({_names(both)}); "
                        "start the agent at a terminal to choose")
         found = {f: _merged(f, old, new) for f in both}
         clash = [f for f, data in found.items() if data is None]
@@ -251,13 +278,19 @@ def _update(ask, ui, say):
         merged = found if pick == "Update and keep my changes" else None
         how = (f" Your changes to {_names(both)} were " + ("merged in" if merged else "set aside")
                + f"; a copy is in git stash (git -C {ROOT} stash list).")
+    if background and _git("diff", "--quiet", old, new, "--", "requirements.txt")[0] != 0:
+        raise NeedsPerson("the new version changes its Python packages")
     say(f"Updating agent.py ({count} new commit(s))…")
     _install_requirements(old, new)
-    _apply(old, new, both, merged)
+    _applying.set()
+    try:
+        _apply(old, new, both, merged)
+    finally:
+        _applying.clear()
     kept = [f for f in mine if f not in theirs]
     if kept:
         how += f" Your changes to {_names(kept)} are untouched."
-    say(f"Updated {old[:7]} → {new[:7]}.{how} Restarting.")
+    say(f"Updated {old[:7]} → {new[:7]}.{how}" + ("" if background else " Restarting."))
     return f"{old[:7]}..{new[:7]}"
 
 
@@ -300,3 +333,104 @@ def at_startup(enabled, ask=True, say=print):
     except OSError as e:
         os.environ.pop(MARK, None)
         say(f"Could not restart ({e}); this session still runs the old version.")
+
+
+# ── while a session runs ──────────────────────────────────────────────────────
+
+def notice():
+    """What the footer says about updates; "" when there is nothing to do."""
+    return _notice
+
+
+def _set_notice(text):
+    global _notice
+    if text == _notice:
+        return
+    _notice = text
+    if text:
+        log.info("auto_update: %s", text)
+    if on_change is not None:
+        try:
+            on_change()
+        except Exception:  # noqa: BLE001 - a broken screen must not end the thread
+            log.debug("auto_update.on_change failed", exc_info=True)
+
+
+def _load_the_rest():
+    """Import the modules agent.py loads only when needed. After an update they would come from
+    the new version into a process that runs the old one."""
+    for f in sorted(ROOT.glob("*.py")):
+        if f.stem != "agent" and f.stem not in sys.modules:
+            try:
+                importlib.import_module(f.stem)
+            except Exception:  # noqa: BLE001 - an optional dependency is missing
+                log.debug("auto_update: %s not preloaded", f.stem, exc_info=True)
+
+
+def _fetch_due(hours):
+    """No agent on this checkout has fetched within ``hours`` (0 = never fetch)."""
+    if hours <= 0:
+        return False
+    try:
+        last = (ROOT / _text("rev-parse", "--git-path", "FETCH_HEAD")).stat().st_mtime
+    except OSError:
+        return True
+    return time.time() - last >= hours * 3600
+
+
+def _code_moved(started):
+    """The program on disk is no longer the one at commit ``started``, whoever moved it."""
+    if _text("rev-parse", "HEAD") == started:
+        return False
+    return _git("diff", "--quiet", started, "HEAD", "--",
+                "*.py", ":(exclude)tests", ":(exclude)scripts")[0] == 1
+
+
+def look(started, hours):
+    """One background look: update if a fetch is due, then compare the code on disk with
+    ``started``. Another agent's update in progress means: next time."""
+    waiting = _notice if _notice == WAITING else ""
+    try:
+        with _lock():
+            if _fetch_due(hours):
+                waiting = ""
+                try:
+                    _update(False, None, lambda text: log.info("auto_update: %s", text), background=True)
+                except NeedsPerson as e:
+                    log.info("auto_update: %s", e)
+                    waiting = WAITING
+                except Stop as e:
+                    log.info("auto_update: not updated: %s", e)
+            _set_notice(APPLIED if _code_moved(started) else waiting)
+    except Stop as e:
+        log.debug("auto_update: %s", e)
+    except Exception:  # noqa: BLE001 - never the session's problem
+        log.debug("auto_update: look failed", exc_info=True)
+
+
+def watch(hours):
+    """Start the background thread. ``hours``: how often to fetch; 0 only notices what others
+    pulled."""
+    global _thread
+    if not available() or _thread is not None:
+        return
+    rc, out, _ = _git("rev-parse", "HEAD")
+    if rc != 0:
+        return
+    started = out.decode().strip()
+
+    def loop():
+        _load_the_rest()
+        while not _stop.wait(LOOK_S):
+            look(started, hours)
+    _thread = threading.Thread(target=loop, name="auto-update", daemon=True)
+    _thread.start()
+
+
+def finish(say=print):
+    """Before the process ends or re-executes: stop the thread, and let an update that is moving
+    the checkout get to its end (or back)."""
+    _stop.set()
+    if _thread is not None and _applying.is_set():
+        say("Finishing an update…")
+        _thread.join(150)

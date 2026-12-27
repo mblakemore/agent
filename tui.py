@@ -37,6 +37,7 @@ from typing import Callable
 
 import cancel
 import spinner as _spinner
+import auto_update
 import telemetry
 import theme as _theme
 from callbacks import TerminalCallbacks
@@ -359,7 +360,7 @@ if _AVAILABLE:
                 enable_history_search=True,
                 history=InMemoryHistory(),
             )
-            telemetry.on_change = self._session.app.invalidate   # thread-safe; an idle bar redraws
+            telemetry.on_change = auto_update.on_change = self._session.app.invalidate   # thread-safe; an idle bar redraws
             if enable_cancel_key:
                 # Shorten the parser's lone-ESC flush so the double-press
                 # lands fast (default 0.5s made even the eager binding lag).
@@ -822,11 +823,15 @@ if _AVAILABLE:
             # toolbar from a bash prompt. `| T`: metrics are arriving.
             full_cwd = _shorten_cwd(os.getcwd())
             mark = "| T " if telemetry.working() else ""
+            if auto_update.notice():
+                mark += f"| {auto_update.notice()} "
             room = max(8, width - len(" :  ") - len(mark))
             if len(full_cwd) > room:            # keep the folder's end, and the mark, in view
                 full_cwd = "…" + full_cwd[-(room - 1):]
             cwd_text = f" : {full_cwd} {mark}"
             right2 = "enter submit  │  ctrl-N newline  │  ↑↓ history "
+            if auto_update.notice() and len(cwd_text) + len(right2) >= width:
+                right2 = ""                         # the notice matters more than the key hints
             cwd_pad = max(1, width - len(cwd_text) - len(right2))
             second = (
                 f'<style fg="{_BAR_FG_HEX}" bg="{_BAR_BG2_HEX}">{html.escape(cwd_text)}</style>'
