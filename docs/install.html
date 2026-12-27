@@ -32,7 +32,7 @@
   <main id="main">
     <p class="eyebrow">Install</p>
 <h1>Install</h1>
-<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/install.md"><code>docs/install.md</code></a> · last changed 2026-12-27 (0494a6f)</p>
+<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/install.md"><code>docs/install.md</code></a> · last changed 2026-12-27 (c6a896a)</p>
 <p><code>agent.py</code> is cross-platform Python. Installing it is separate from getting a model server
 running — that is <a href="setup.html">Setup</a>.</p>
 <p>It needs Python 3.10 or newer: Ubuntu 22.04+, Debian 12+, or a Homebrew or python.org Python
@@ -96,6 +96,43 @@ command and stops.</p>
 Install a newer one with <code>brew install python@3.12</code> or from python.org, then run the script.
 macOS needs nothing else. The pinned packages ship wheels for Intel and Apple Silicon, and the
 <code>exec_command</code> tool uses the system <code>/bin/bash</code>.</p>
+<h2 id="automatic-updates">Automatic updates</h2>
+<p>Off unless you say yes in the <a href="setup-wizard.html">setup wizard</a> (<code>/setup</code>) or set
+<a href="config-reference.html#preferences"><code>preferences.auto_update</code></a> to <code>true</code>. It runs whatever is newest
+on the branch you follow, so turn it on only for a remote you trust.</p>
+<p>With it on, each start at a terminal, <code>/restart</code> included, fetches the branch your checkout
+follows. New commits are pulled in and the agent restarts on them with the same arguments. Runs
+with <code>-a</code> or <code>-r</code> and piped runs never update. Your changes to the source are kept:</p>
+<div class="tbl-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>You have</th>
+<th>What happens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Changed files the update doesn't touch</td>
+<td>They stay as they are.</td>
+</tr>
+<tr>
+<td>Changed files the update changes too</td>
+<td>It asks: skip the update (the default), update and merge your changes in (offered only when they merge without conflicts), or update and set your changes aside. For the last two a copy goes to <code>git stash</code> first.</td>
+</tr>
+<tr>
+<td>A file git doesn't track where the update brings one</td>
+<td>No update until you rename yours.</td>
+</tr>
+<tr>
+<td>Commits of your own on the branch</td>
+<td>No update once the remote has new commits too; it tells you to combine them by hand.</td>
+</tr>
+</tbody>
+</table></div>
+<p>After a restart the model asked for, nobody may be there to answer, so a question means no update.</p>
+<p>If the new version needs other Python packages, they are installed into the venv first. Outside a
+venv the update stops and says what to run. If the new version doesn't start, the old one and your
+files are put back. Offline, the session starts on the version you have.</p>
 <h2 id="manual-install">Manual install</h2>
 <p>In a venv:</p>
 <pre tabindex="0"><code class="language-bash">python3 -m venv .venv
