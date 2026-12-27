@@ -32,7 +32,7 @@
   <main id="main">
     <p class="eyebrow">How it works</p>
 <h1>How it works</h1>
-<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/how-it-works.md"><code>docs/how-it-works.md</code></a> · last changed 2026-12-27 (58ccebf)</p>
+<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/how-it-works.md"><code>docs/how-it-works.md</code></a> · last changed 2026-12-27 (f1b090e)</p>
 <h2 id="the-turn-loop">The turn loop</h2>
 <p>Each cycle is a turn loop:</p>
 <ol>
@@ -53,6 +53,7 @@
 <li><strong>The claim guard</strong>: with <code>cycle.claim_trace_max_blocks</code> above 0, a final message that says the tests were run or a commit was made is checked against the session's tool trace, and an unsupported claim is turned back. <code>/setup</code> offers it for coding projects.</li>
 <li><strong>Hallucination guards</strong>: fabricated file-read messages are stripped and a correction injected. Malformed tool-call JSON (a truncated string, an unbalanced brace or quote, a trailing comma, single quotes) is repaired with <code>json-repair</code> first, then salvaged heuristically for the token-leakage shapes a generic repairer does not know; a repair is logged at WARNING with the head of the raw arguments.</li>
 <li><strong>Tool recovery</strong>: recoverable tool errors (e.g. bad line numbers) are retried with corrected parameters via a lightweight LLM call.</li>
+<li><strong>Replies that hit the limit</strong>: <code>context.max_tokens</code> is where a reply starts. On a llama.cpp or OpenAI-compatible server each request asks for that much, or for what the server's context has free if that is less. A reply cut off with nothing usable in it (a tool call cut in half, or thinking that filled it) is asked for once more with a higher limit, up to 32,768 tokens, if the context has room and the reply can finish within the 10-minute cap on one reply; the higher limit then stays for the session. If that is cut off too, or there is no room, the model is asked to work in smaller pieces, with a size, and you are told what the limit was. A half-written call is never run.</li>
 <li><strong>Context overflow handling</strong>: three consecutive HTTP 500s are treated as context overflow; the agent trims history and retries.</li>
 </ul>
 <h2 id="long-running-commands">Long-running commands</h2>
