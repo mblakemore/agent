@@ -86,7 +86,7 @@ Controls context-window sizing and compaction.
 | Key | Default | Description |
 | --- | --- | --- |
 | `ctx_size` | `114688` | Context window size in tokens. Auto-detected from the server's `/props` endpoint when available; this value is the fallback cap. |
-| `max_tokens` | `16384` | Maximum tokens in a single completion. The conversation window sets this much aside, at most a quarter of `ctx_size`. On a small server context (32k) a lower value such as `4096` leaves more room for the conversation, but a longer reply or file write is cut off there. A session whose conversation gets under 8,000 tokens starts with a warning. |
+| `max_tokens` | `16384` | Tokens a single completion may use, thinking included. Usually best left out. On a llama.cpp or OpenAI-compatible server it is lowered to what the context has free, and raised once when a reply is cut off ([How it works](how-it-works.md#guardrails)). The conversation window sets this much aside, at most a quarter of `ctx_size`, so on a small context (32k) a value below that quarter leaves the conversation a little more room, at the price of more replies that must be redone. A session whose conversation gets under 8,000 tokens starts with a warning. |
 | `max_full_lines` | `800` | Lines of tool output kept verbatim before compaction. |
 | `preview_lines` | `200` | Lines shown in the compacted preview. |
 | `summary_threshold` | `5` | A message count: how many messages must have fallen out of the window before a summary of them is generated. A value above `max_context_messages` (older `/setup` runs wrote this key in characters) is replaced at startup by a fifth of the cap, with a warning. |

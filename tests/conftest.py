@@ -482,3 +482,10 @@ def _clear_agent_exported_env():
     yield
     for name in ("AGENT_BACKEND_OVERRIDES", "AGENT_SUBAGENT_ARGS"):
         os.environ.pop(name, None)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_reply_facts(monkeypatch):
+    """What one test's session learned about the server's context is not the next one's."""
+    import agent as _agent
+    monkeypatch.setattr(_agent, "_REPLY", {"url": None, "n_ctx": 0, "raised": 0})

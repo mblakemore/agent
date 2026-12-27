@@ -132,6 +132,37 @@ def context_budget(ctx_size, max_tokens):
     return calibrated_budget(budget)
 
 
+# ── The reply limit ───────────────────────────────────────────────────────────
+# `context.max_tokens` is where a request starts, not a wall: it is lowered to what the server's
+# context has free, and a reply that was cut off is asked for once more with a higher one.
+REPLY_RETRY_CAP = 32768      # a retry goes this high at most: a runaway reply must end
+_REPLY_FLOOR = 2048
+
+
+def _free_for_reply(n_ctx, prompt_tokens):
+    return int(n_ctx) - int(prompt_tokens) - max(512, int(n_ctx) // 20)
+
+
+def reply_limit(wanted, n_ctx, estimated_prompt):
+    """The ``max_tokens`` of a request: ``wanted``, or less when the server's context does not
+    have that much free. ``estimated_prompt`` is in the estimator's tokens."""
+    if not n_ctx:
+        return wanted
+    free = _free_for_reply(n_ctx, estimated_prompt * (TOKEN_CAL["ratio"] if TOKEN_CAL["n"] else 1.0))
+    return min(wanted, max(_REPLY_FLOOR, free))
+
+
+def retry_limit(used, n_ctx, prompt_tokens, tokens_per_s=0.0, wall_s=0.0):
+    """(limit for a second try, what held it back). The limit is 0 when a second try would
+    not get clearly further than the ``used`` tokens the first one had."""
+    options = {"cap": REPLY_RETRY_CAP, "context": _free_for_reply(n_ctx, prompt_tokens)}
+    if tokens_per_s > 0 and wall_s > 0:
+        options["time"] = int(tokens_per_s * wall_s * 0.9)
+    held = min(options, key=options.get)
+    limit = options[held]
+    return (limit if limit >= used * 1.25 else 0), held
+
+
 def summary_pressure(window, dropped, budget):
     """(pressure, dropped share), both as fractions of the window's budget: everything
     the model should know of (the window plus what left it unsummarized) and the part

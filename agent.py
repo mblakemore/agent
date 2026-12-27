@@ -1931,6 +1931,29 @@ def _recall_on_entry(conversation_history, log):
         log.info("recall.prefetch added %d line(s) to the user's message", block.count("\n"))
 
 
+# What this session learned about reply sizes, for the main server at "url": its real context
+# (n_ctx) and a limit raised by a cut-off reply, kept so the next long one is not cut too.
+_REPLY = {"url": None, "n_ctx": 0, "raised": 0}
+_STREAM_WALL_S = 600     # wall-clock cap of one streamed reply
+
+
+def _reply_facts():
+    """(n_ctx, raised limit) for the llama.cpp / OpenAI-compatible server in use; (0, 0) for
+    the other backends, which size their replies themselves."""
+    if getattr(_main_backend, "kind", None) != "llamacpp":
+        return 0, 0
+    if _REPLY["url"] != getattr(_main_backend, "base_url", None):
+        _REPLY.update(url=getattr(_main_backend, "base_url", None), n_ctx=0, raised=0)
+    return _REPLY["n_ctx"], _REPLY["raised"]
+
+
+def _cut_target(tool_call):
+    """What a half-written call was working on, for the notice: a path if it got that far."""
+    fn = tool_call.get("function") or {}
+    m = re.search(r'"(?:path|file_path)"\s*:\s*"([^"\\]{1,200})"', fn.get("arguments") or "")
+    return f"writing `{m.group(1)}`" if m and "read" not in (fn.get("name") or "") else f"calling {fn.get('name') or 'a tool'}"
+
+
 def _tool_args_complete(tool_call):
     """True when a streamed tool call's arguments parse as JSON (empty counts as {})."""
     args = (tool_call.get("function") or {}).get("arguments") or "{}"
@@ -3541,6 +3564,8 @@ class _Session:
                 self.log.info("context.max_context_messages=%d for a %d-token window (~1 per 480 tokens; "
                               "the default 30 evicted at a fraction of the token budget)", _cap, self.ctx_size)
         elif detected:
+            _reply_facts()
+            _REPLY["n_ctx"] = int(detected)
             self.ctx_size = min(int(detected * 0.85), _CTX_HARD_CAP, _CTX_CONFIG_CAP)
             _config["context"]["ctx_size"] = self.ctx_size
             self.log.info("Auto-detected main model n_ctx=%d, using ctx_size=%d (85%% / cap %dk / config cap %d)",
@@ -4762,6 +4787,8 @@ class _Run:
         # the turn-based grind trigger never fires. cycle.grind_elapsed_s (seconds,
         # 0=off) fires grind on elapsed wall-clock too — whichever comes first.
         self._grind_t0 = time.monotonic()
+        self._reply_retried = False   # the reply being recorded is already the second try
+        self._cut_streak = 0          # replies in a row that were cut off with nothing usable
         self._stream_errors = 0   # F6 (review finding 3): consecutive streaming exceptions; 3 = backend error exit
         try:
             self._GRIND_ELAPSED_S = float((_config.get("cycle") or {}).get("grind_elapsed_s", 0) or 0)
@@ -5838,9 +5865,13 @@ class _Run:
             # Plan task 1.5: model comes from the main backend.
             # After a gateway timeout recovery, cap max_tokens to force shorter
             # individual responses so each write fits within the server timeout.
-            _effective_max_tokens = self.max_tokens
+            _n_ctx, _raised = _reply_facts()
+            _effective_max_tokens = _cw.reply_limit(
+                max(self.max_tokens, _raised), _n_ctx,
+                _cw.estimate_tools_tokens() + sum(_cw.estimate_tokens(m) for m in self._outgoing_messages)
+                if _n_ctx else 0)
             if self._gateway_timeout_recovery_count > 0:
-                _effective_max_tokens = min(self.max_tokens, 1024)
+                _effective_max_tokens = min(_effective_max_tokens, 1024)
 
             # Some gateways silently drop role:"system" — the preamble bundle,
             # goal-stack hydration and the per-turn steering block above would
@@ -6062,7 +6093,7 @@ class _Run:
         printed_header = False
         self.receiving_tools = False
         _stream_t0 = time.monotonic()
-        _stream_deadline = _stream_t0 + 600  # 10 minute wall-clock cap
+        _stream_deadline = _stream_t0 + _STREAM_WALL_S  # 10 minute wall-clock cap
         # Per-turn text cap: if a text-only response (no tool calls) exceeds this
         # many characters, truncate and inject a correction.  Prevents a single
         # runaway turn from filling or overflowing the context window (field observation:
@@ -6472,9 +6503,19 @@ class _Run:
             _kept = [tc for tc in self.tool_calls if _tool_args_complete(tc)]
             _cut_tool_names = [tc["function"].get("name") or "?" for tc in self.tool_calls if tc not in _kept]
             if _cut_tool_names:
-                self.log.warning("Response cut off (%s) mid tool call — dropping %d incomplete call(s): %s",
+                self.log.info("Response cut off (%s) mid tool call — dropping %d incomplete call(s): %s",
                             "wall" if self._wall_cut else "max_tokens", len(_cut_tool_names), _cut_tool_names)
+                _cut_doing = _cut_target(next(tc for tc in self.tool_calls if tc not in _kept))
                 self.tool_calls = _kept
+        # Nothing usable came of the reply: a call cut in half, or thinking that filled it.
+        _cut_empty = (self._finish_reason == "length" and not _cut_tool_names
+                      and not self.full_content and not self.tool_calls)
+        if _cut_tool_names or _cut_empty:
+            _again = self._reply_cut(_cut_doing if _cut_tool_names else "thinking, before it answered")
+            if _again:
+                return _NEXT
+        else:
+            self._reply_retried, self._cut_streak = False, 0
 
         # M3: a refusal (model or gateway guardrail; stop_reason "refusal") is not a
         # text-only turn to nudge — re-sending the same history gets the same answer.
@@ -6500,7 +6541,17 @@ class _Run:
                 f"[SYSTEM: your response was cut off before the arguments of "
                 f"{', '.join(_cut_tool_names)} were complete, so that call was NOT run. "
                 f"Split the work: write a large file in several smaller calls (create it, "
-                f"then append or edit in sections), each well under the output limit.]")})
+                f"then append or edit in sections), each under about {self._piece_chars():,} characters.]")})
+        elif _cut_empty:
+            self.conversation_history.append({"role": "user", "content": (
+                "[SYSTEM: your thinking used up the whole reply, so there was no answer. "
+                "Think briefly this time and take the next step.]")})
+        if (_cut_tool_names or _cut_empty) and not self.tool_calls:
+            # The note is for the model: without another turn a run would end here, taking the
+            # empty reply for its answer. Three such replies in a row do end it.
+            self._cut_streak += 1
+            if self._cut_streak < 3:
+                return _NEXT
 
         # Text-cap correction: inject a user message so the model understands
         # it was cut off and must use a tool next.  This fires AFTER the
@@ -6925,6 +6976,41 @@ class _Run:
                     self._consecutive_text_only, _MAX_TEXT_ONLY, self._total_nudges, _MAX_TOTAL_NUDGES)
             _emit("on_auto_nudge", self._consecutive_text_only, _MAX_TEXT_ONLY)
             return _NEXT
+
+    def _reply_cut(self, doing):
+        """The reply hit its limit while ``doing`` something and nothing in it can be used.
+        True: it will be asked for again with a higher limit (once, and only where there is
+        room). Otherwise the user is told what limits it."""
+        used = self.request_body.get("max_tokens") or self.max_tokens
+        n_ctx, _ = _reply_facts()
+        at = "10 minutes" if self._wall_cut else f"{used:,} tokens"
+        more, held = 0, "time" if self._wall_cut else None
+        if n_ctx and not self._wall_cut and not self._gateway_timeout_recovery_count:
+            spent = max(0.1, time.monotonic() - self._turn_t0)
+            more, held = _cw.retry_limit(used, n_ctx, self._turn_in_tokens or _cw.estimate_tools_tokens() + sum(
+                _cw.estimate_tokens(m) for m in self._outgoing_messages),
+                (self._turn_out_tokens or used) / spent, _STREAM_WALL_S)
+        if more and not self._reply_retried and not self.tool_calls:
+            self._reply_retried = True
+            _REPLY["raised"] = more
+            self.log.info("reply limit raised %d -> %d and the request sent again", used, more)
+            telemetry.record_patch_event("reply_limit_raised", kind="fired")
+            _emit("on_notice", "info", f"[Reply was cut off at {at} while {doing}; trying again with {more:,}]")
+            return True
+        self._reply_retried = False
+        why = {"context": f" The server's context ({n_ctx:,} tokens) has no more room: start it with a larger one.",
+               "time": " At this speed a longer reply would not finish within the 10-minute limit.",
+               }.get(held, "" if n_ctx else " Raising context.max_tokens in .agent/config.json gives replies more room.")
+        _emit("on_notice", "warn", f"[Reply was cut off at {at} while {doing}; asking the model for smaller steps.{why}]")
+        return False
+
+    def _piece_chars(self):
+        """About how much the model can safely write in one call: half of what the last limit
+        leaves after thinking, at ~3 characters a token."""
+        limit = self.request_body.get("max_tokens") or self.max_tokens
+        think = self.request_body.get("thinking_budget_tokens") or 0
+        got = self._turn_out_tokens if self._wall_cut and self._turn_out_tokens else limit
+        return max(1500, int((min(limit, got) - min(think, limit // 2)) * 1.5) // 500 * 500)
 
     def _tool_guard(self):
         # Fix 2: Only reset consecutive counter on substantive tool calls.
