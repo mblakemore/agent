@@ -501,7 +501,7 @@ if _AVAILABLE:
                 #   <completed blocks — scrollback, committed on newline>
                 #   <actively streaming text — CONTIGUOUS with the block above>
                 #   <blank>
-                #   | <label> 10.8s
+                #   ⠇ <label> 10.8s
                 #   You:
                 # The partial line is REAL text in the prompt region, not a
                 # truncated tail inside the spinner line — it re-renders per

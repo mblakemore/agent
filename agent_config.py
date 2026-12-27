@@ -217,9 +217,9 @@ DEFAULTS = {
         # request (before the agent's own lines). Empty = none. Set it with
         # /system or by hand.
         "system_prompt": "",
-        # Working-indicator frames: "line" (ASCII, any font) or "braille" (smoother, needs
-        # a terminal font that has the Braille block).
-        "spinner": "line",
+        # Working-indicator frames: "braille", "line" (ASCII), or "auto": braille unless
+        # this machine is known to have no font for it (install.sh offers one).
+        "spinner": "auto",
         # T5.14 Option B — when true, the framework prepends a system-prompt
         # directive recommending file(action='edit') over heredoc rewrites
         # for existing-file modifications. Off by default so existing agents

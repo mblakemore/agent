@@ -6,7 +6,9 @@ Phase 2 (streaming): Live token count + t/s in the terminal title bar.
 Phase 3 (done):      Dim summary line, terminal title reset.
 """
 
+import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -16,17 +18,40 @@ import theme
 RESET = theme.RESET
 CLEAR_LINE = theme.CLEAR_LINE
 
-# `preferences.spinner`. ASCII by default: a terminal font without the Braille block draws
-# each frame as a box with its hex code in it, and a program cannot ask which glyphs the
-# font has (over ssh the font is on the other machine).
-STYLES = {"line": "|/-\\", "braille": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"}
-_frames = STYLES["line"]
+STYLES = {"braille": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏", "line": "|/-\\"}
+_frames = None            # resolved on the first frame drawn, so a headless run never probes
+
+
+def _braille_missing():
+    """True only when this machine is known to lack the glyphs: a terminal font without them
+    draws each frame as a box with its hex code in it. Over ssh the font is on the other
+    machine, and without fontconfig there is nothing to ask, so both count as not known."""
+    if os.environ.get("TERM") == "linux":       # the text console has no fallback fonts
+        return True
+    if os.environ.get("SSH_CONNECTION") or not shutil.which("fc-list"):
+        return False
+    try:
+        out = subprocess.run(["fc-list", ":charset=280b", "file"], capture_output=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 0 and not out.stdout.strip()
+
+
+_style = "auto"
 
 
 def set_style(name):
-    """Use the frames of ``preferences.spinner``; an unknown name means the default."""
+    """``preferences.spinner``: "braille", "line", or anything else for auto."""
+    global _style, _frames
+    _style, _frames = name, None
+
+
+def _get_frames():
     global _frames
-    _frames = STYLES.get(name if isinstance(name, str) else "", STYLES["line"])
+    if _frames is None:
+        _frames = (STYLES.get(_style) if isinstance(_style, str) else None) or STYLES[
+            "line" if _braille_missing() else "braille"]
+    return _frames
 
 
 # ── Shared spinner state for prompt_toolkit hosts (live-input mode) ─────
@@ -43,7 +68,8 @@ _ticker_running = False
 
 def frame_at(elapsed):
     """Spinner frame for a given elapsed time (10 fps cycle)."""
-    return _frames[int(elapsed * 10) % len(_frames)]
+    frames = _get_frames()
+    return frames[int(elapsed * 10) % len(frames)]
 
 
 def get_active():
@@ -211,7 +237,8 @@ class StreamStatus:
         i = 0
         while not self._stop.is_set():
             elapsed = time.monotonic() - self._start_time
-            frame = _frames[i % len(_frames)]
+            frames = _get_frames()
+            frame = frames[i % len(frames)]
             color = theme.pulse_escape(elapsed)
             reset = RESET if color else ""
             elapsed_txt = f"{elapsed:.1f}s"

@@ -6,7 +6,7 @@
 #                              --break-system-packages when that Python is externally managed
 #   ./install.sh --python /usr/bin/python3.12     use this interpreter
 #   ./install.sh --no-alias    skip the shell alias
-#   ./install.sh --yes         don't ask before running apt for missing python3-venv / pip
+#   ./install.sh --yes         don't ask before running apt for missing python3-venv / pip / font
 #
 # Safe to re-run: the venv is reused, requirements are re-applied, and the alias block in
 # your shell rc file is replaced rather than duplicated (the same block /alias writes).
@@ -180,6 +180,32 @@ if ! "$AGENT_PY" "$ROOT/agent.py" --help >/dev/null 2>&1; then
     die "agent.py did not start with $AGENT_PY"
 fi
 say "OK"
+
+# ── font for the spinner ────────────────────────────────────────────────────
+
+has_braille() { [ -n "$(fc-list ':charset=280b' file 2>/dev/null)" ]; }
+
+ensure_braille_font() {  # the working indicator is drawn in Braille; never fails the install
+    [ "$OS" = "Linux" ] || return 0                     # macOS ships Apple Braille
+    command -v fc-list >/dev/null 2>&1 || return 0      # no fontconfig: no desktop to draw on
+    has_braille && return 0
+    step "Font for the spinner"
+    if [ -n "${SSH_CONNECTION:-}" ]; then
+        say "This machine has no font with Braille characters. Over ssh that doesn't matter: the"
+        say "font on the computer you sit at is used. For use at this machine's own screen:"
+        say "  sudo apt install fonts-dejavu-core"
+        return 0
+    fi
+    say "No installed font has the Braille characters the spinner uses."
+    if offer_apt fonts-dejavu-core && has_braille; then
+        say "Installed. Close and reopen your terminal so it picks the font up."
+    else
+        say "The agent will use a plain ASCII spinner. To get the Braille one, install DejaVu Sans"
+        say "(apt: fonts-dejavu-core, dnf: dejavu-sans-fonts, pacman: ttf-dejavu) and reopen the terminal."
+    fi
+}
+
+ensure_braille_font || true
 
 # ── alias ───────────────────────────────────────────────────────────────────
 

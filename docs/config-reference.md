@@ -232,7 +232,7 @@ Behavioural knobs that don't fit elsewhere.
 | Key | Default | Description |
 | --- | --- | --- |
 | `system_prompt` | `""` | Your own instructions, placed first in the system message of every request, ahead of the agent's own lines (for example `"Always answer in French."`). Also settable with `/system`. Subagents run in the same folder, so they get it too. |
-| `spinner` | `"line"` | The working indicator's frames. `"line"` is plain ASCII (`\|/-\\`) and shows in every font. `"braille"` (⠋⠙⠹) is smoother, but a terminal font without Braille characters shows boxes with numbers in them instead; the font that counts is the one on the machine whose terminal you look at. Read at startup. |
+| `spinner` | `"auto"` | The working indicator's frames: `"braille"` (⠋⠙⠹), `"line"` (plain ASCII, `\|/-\`), or `"auto"`, which is braille unless this machine has no font with Braille characters (asked of fontconfig) or is a Linux text console. A terminal without the font shows boxes with numbers in them; `install.sh` offers to install one. Over ssh the font that counts is on the computer you sit at, which the agent cannot check, so set `"line"` there if you see boxes. Read at startup. |
 | `nudge` | `false` | Auto-nudge the model when it returns a text-only response. Also settable with `--nudge` CLI flag. |
 | `persist_nudge` | `false` | After a text-only stop, check `git status`; if uncommitted changes exist and no commit happened this session, inject one nudge to commit. Intended for git-native agents. |
 | `tool_selection_hints` | `false` | Prepend a system-prompt directive recommending `file(action='edit')` over heredoc rewrites for existing-file edits. |

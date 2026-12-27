@@ -97,19 +97,30 @@ class TestSharedSpinnerState(unittest.TestCase):
                 self.assertFalse(spinner._ticker_running)
 
     def test_frame_at_cycles(self):
-        self.addCleanup(spinner.set_style, "line")
+        self.addCleanup(spinner.set_style, "auto")
         for style, chars in spinner.STYLES.items():
             spinner.set_style(style)
             self.assertEqual({spinner.frame_at((t + 0.5) / 10.0) for t in range(20)}, set(chars))
 
-    def test_default_frames_are_ascii(self):
-        """A font without Braille drew hex-code boxes on a new machine (2026-12-27)."""
+    def _auto(self, fonts, env=None, fc_list="/usr/bin/fc-list"):
+        """Is the auto style braille, when fc-list prints ``fonts``?"""
+        self.addCleanup(spinner.set_style, "auto")
+        spinner.set_style("auto")
+        with mock.patch.dict("os.environ", env or {"TERM": "xterm-256color"}, clear=True), \
+                mock.patch.object(spinner.shutil, "which", return_value=fc_list), \
+                mock.patch.object(spinner.subprocess, "run",
+                                  return_value=mock.Mock(returncode=0, stdout=fonts)):
+            return not spinner.frame_at(0).isascii()
+
+    def test_auto_is_braille_unless_the_font_is_known_to_be_missing(self):
+        """A machine without the font drew hex-code boxes (2026-12-27)."""
         import agent_config
-        self.addCleanup(spinner.set_style, "line")
-        for name in (agent_config.DEFAULTS["preferences"]["spinner"], None, "nope", ["x"]):
-            spinner.set_style("braille")
-            spinner.set_style(name)
-            self.assertTrue(all(spinner.frame_at(t / 10.0).isascii() for t in range(10)))
+        self.assertEqual(agent_config.DEFAULTS["preferences"]["spinner"], "auto")
+        self.assertTrue(self._auto(b"/usr/share/fonts/DejaVuSans.ttf: \n"))
+        self.assertFalse(self._auto(b""))
+        self.assertFalse(self._auto(b"x", {"TERM": "linux"}))
+        self.assertTrue(self._auto(b"", {"SSH_CONNECTION": "a b"}))     # the font is elsewhere
+        self.assertTrue(self._auto(b"", fc_list=None))                  # nothing to ask
 
 
 class TestToolbarStaysStable(unittest.TestCase):
@@ -191,7 +202,7 @@ class TestPromptMessageSpinner(unittest.TestCase):
             self.skipTest("prompt_toolkit not installed")
         self.tui = tui
         spinner.set_style("braille")    # frames these tests can find in the text
-        self.addCleanup(spinner.set_style, "line")
+        self.addCleanup(spinner.set_style, "auto")
 
     def _session(self, partial=""):
         return self.tui.TuiSession(

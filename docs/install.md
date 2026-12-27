@@ -20,7 +20,10 @@ By default the script:
    the system Python, so it works on PEP 668 "externally managed" systems (Ubuntu 24.04,
    Debian 12, Homebrew Python) without `--break-system-packages`.
 3. Checks that `agent.py` starts.
-4. Adds an `agent` alias that runs the venv's Python on `agent.py`. The alias goes into
+4. On Linux, checks that some font has the Braille characters the spinner is drawn with, and
+   offers to install `fonts-dejavu-core` with apt if none does. Without it the agent uses a plain
+   ASCII spinner.
+5. Adds an `agent` alias that runs the venv's Python on `agent.py`. The alias goes into
    `~/.bashrc` for bash, `~/.zshrc` for zsh, or `~/.bash_profile` for bash on macOS. You don't
    need to activate the venv.
 
@@ -34,7 +37,7 @@ is replaced, not duplicated. `/alias` inside the agent writes the same block.
 | `--user` | Install with `pip install --user` into the system Python instead of a venv. On an externally managed Python this adds `--break-system-packages`, which only touches `~/.local` but can still shadow apt-installed packages. |
 | `--python PATH` | Use this interpreter. |
 | `--no-alias` | Don't touch your shell rc file. |
-| `--yes` | Install a missing `python3.X-venv` or `python3-pip` with apt without asking. |
+| `--yes` | Install a missing `python3.X-venv`, `python3-pip` or `fonts-dejavu-core` with apt without asking. |
 
 **Ubuntu and Debian:** a minimal server usually has `python3` but not the `venv` module's pip
 bootstrap. When that is missing, the script offers to run `sudo apt install python3.12-venv`
