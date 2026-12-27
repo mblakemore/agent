@@ -32,7 +32,7 @@
   <main id="main">
     <p class="eyebrow">How it works</p>
 <h1>How it works</h1>
-<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/how-it-works.md"><code>docs/how-it-works.md</code></a> · last changed 2026-12-13 (3f317e1)</p>
+<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/how-it-works.md"><code>docs/how-it-works.md</code></a> · last changed 2026-12-27 (272e9ac)</p>
 <h2 id="the-turn-loop">The turn loop</h2>
 <p>Each cycle is a turn loop:</p>
 <ol>
@@ -62,6 +62,22 @@
 <li><strong>The result stays readable.</strong> The exit code and output of a finished command remain available from later polls of the same session until the next command runs in it.</li>
 <li><strong>A busy session is never overwritten.</strong> A command that goes to the background while its session still runs an earlier one gets a session of its own (the result says so), so both jobs keep their own output, exit code and log; a quick foreground command in a busy session runs as before.</li>
 <li><strong>Its exit arrives by itself.</strong> A detached or background command is a <em>source</em> on the event bus: when it exits, one line with its exit code and output tail is queued for the model, like a monitor's output, so the common case needs no poll at all (<code>preferences.session_events</code>).</li>
+</ul>
+<h2 id="commands-that-need-sudo">Commands that need sudo</h2>
+<p>Commands run without access to your terminal, so nothing they start can read the keyboard behind the input box. When one calls <code>sudo</code> and a password is needed, the input box steps aside (a half-typed line is kept) for a masked prompt:</p>
+<pre tabindex="0"><code>A command the agent is running needs your password for sudo.
+  sudo call: sudo apt-get install -y ripgrep
+  part of:   ./setup.sh
+  folder:    /home/me/project
+Only sudo gets it; the model never sees it. To refuse: Enter on an empty line, or Ctrl-C.
+[sudo] password for me:
+</code></pre>
+<ul>
+<li>The command's timeout stops while you are being asked. No answer in 5 minutes counts as a refusal, and the model is told which it was.</li>
+<li>The prompt answers only a running <code>sudo</code>, checked by process, so a command cannot open it for itself and read what you type. It is still your decision whether to run what it shows.</li>
+<li>sudo normally remembers a password per terminal for some minutes. These commands have no terminal, so each command asks again (several <code>sudo</code> calls inside one command ask once), and a <code>sudo -v</code> you ran beforehand does not count. <code>NOPASSWD</code> rules work as usual.</li>
+<li>Other programs that ask on the terminal (an <code>ssh</code> password or key passphrase, <code>git</code> over https) fail with their own message instead of asking. Use an ssh agent or a credential helper.</li>
+<li>Monitors, subagents and runs with nobody at a terminal cannot ask; their <code>sudo</code> fails at once. Turn the prompt off with <code>interactive.sudo_prompt: false</code>.</li>
 </ul>
 <h2 id="the-event-bus-sources-wait-and-the-gate">The event bus: sources, <code>wait</code> and the gate</h2>
 <p>Every request carries the whole context, so the bill for an always-on agent is set by how many times the model is woken. Two habits drive that number up: a monitor that wakes the model for every line of a noisy stream, and a long job checked by repeated polls that mostly find nothing. The bus (<code>monitor_bus.py</code>) addresses both without making any call blocking that was not before.</p>
@@ -93,6 +109,7 @@ setup_wizard.py       # /setup
 agent_scaffold.py     # /agent
 wizard_ui.py          # Radio lists and checkboxes for the wizards
 commands.py           # Slash-command dispatcher
+sudo_prompt.py        # The masked sudo password prompt; runs commands without the terminal
 skills.py             # Skills: SKILL.md discovery, the catalog line, the picker (see &quot;Skills&quot;)
 lead.py               # `@file` references, identity files and the lead of a trimmed window
 context_window.py     # The window a request carries, and the token accounting behind it
