@@ -33,6 +33,25 @@ In the code the loop is the `_Run` class in `agent.py`: the run's state as attri
 - **A busy session is never overwritten.** A command that goes to the background while its session still runs an earlier one gets a session of its own (the result says so), so both jobs keep their own output, exit code and log; a quick foreground command in a busy session runs as before.
 - **Its exit arrives by itself.** A detached or background command is a *source* on the event bus: when it exits, one line with its exit code and output tail is queued for the model, like a monitor's output, so the common case needs no poll at all (`preferences.session_events`).
 
+## Commands that need sudo
+
+Commands run without access to your terminal, so nothing they start can read the keyboard behind the input box. When one calls `sudo` and a password is needed, the input box steps aside (a half-typed line is kept) for a masked prompt:
+
+```
+A command the agent is running needs your password for sudo.
+  sudo call: sudo apt-get install -y ripgrep
+  part of:   ./setup.sh
+  folder:    /home/me/project
+Only sudo gets it; the model never sees it. To refuse: Enter on an empty line, or Ctrl-C.
+[sudo] password for me:
+```
+
+- The command's timeout stops while you are being asked. No answer in 5 minutes counts as a refusal, and the model is told which it was.
+- The prompt answers only a running `sudo`, checked by process, so a command cannot open it for itself and read what you type. It is still your decision whether to run what it shows.
+- sudo normally remembers a password per terminal for some minutes. These commands have no terminal, so each command asks again (several `sudo` calls inside one command ask once), and a `sudo -v` you ran beforehand does not count. `NOPASSWD` rules work as usual.
+- Other programs that ask on the terminal (an `ssh` password or key passphrase, `git` over https) fail with their own message instead of asking. Use an ssh agent or a credential helper.
+- Monitors, subagents and runs with nobody at a terminal cannot ask; their `sudo` fails at once. Turn the prompt off with `interactive.sudo_prompt: false`.
+
 ## The event bus: sources, `wait` and the gate
 
 Every request carries the whole context, so the bill for an always-on agent is set by how many times the model is woken. Two habits drive that number up: a monitor that wakes the model for every line of a noisy stream, and a long job checked by repeated polls that mostly find nothing. The bus (`monitor_bus.py`) addresses both without making any call blocking that was not before.
@@ -70,6 +89,7 @@ setup_wizard.py       # /setup
 agent_scaffold.py     # /agent
 wizard_ui.py          # Radio lists and checkboxes for the wizards
 commands.py           # Slash-command dispatcher
+sudo_prompt.py        # The masked sudo password prompt; runs commands without the terminal
 skills.py             # Skills: SKILL.md discovery, the catalog line, the picker (see "Skills")
 lead.py               # `@file` references, identity files and the lead of a trimmed window
 context_window.py     # The window a request carries, and the token accounting behind it

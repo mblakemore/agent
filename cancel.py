@@ -18,6 +18,7 @@ _monitor_active for a fresh Event, as tests/test_tui_stdin_race.py does.
 """
 
 import atexit
+import contextlib
 import io
 import os
 import select
@@ -286,6 +287,25 @@ class cancellable:
             self._cbreak.__exit__(*exc)
             self._cbreak = None
         return False
+
+
+@contextlib.contextmanager
+def suspended():
+    """Leave the keyboard to someone else (a password prompt) inside a cancellable region:
+    the double-Escape reader stops and the terminal goes back to its normal modes."""
+    active, cbreak = _monitor_active.is_set(), None
+    _monitor_active.clear()
+    _wake_monitor()
+    if _POSIX_TTY and _original_termios is not None:
+        cbreak = termios.tcgetattr(sys.stdin)
+        termios.tcsetattr(sys.stdin, termios.TCSADRAIN, _original_termios)
+    try:
+        yield
+    finally:
+        if cbreak is not None:
+            termios.tcsetattr(sys.stdin, termios.TCSADRAIN, cbreak)
+        if active:
+            _monitor_active.set()
 
 
 def _restore_terminal():

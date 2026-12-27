@@ -35,6 +35,7 @@ class LiveInput:
             from prompt_toolkit.patch_stdout import patch_stdout
         self._patch_stdout = patch_stdout
         self._stop = threading.Event()
+        self._borrow_lock = threading.Lock()
         self._borrow_ack = threading.Event()
         self._borrow_release = threading.Event()
         self.thread = None
@@ -56,7 +57,7 @@ class LiveInput:
         return self.thread is not None and self.thread.is_alive()
 
     @contextmanager
-    def borrowed_terminal(self):
+    def borrowed_terminal(self, tries=10):
         """Suspend the live prompt while the body runs input()-style IO.
 
         Retries the interrupt briefly — the common dispatch pattern (user submits
@@ -64,22 +65,24 @@ class LiveInput:
         starting up, so the first attempt often finds no running app. Degrades to
         running the command anyway if no prompt appears within ~0.5s (no worse than
         the pre-borrow behavior). Half-typed text in the interrupted prompt is
-        preserved via TuiSession._resume_default.
+        preserved via TuiSession._resume_default. Yields whether the prompt did step aside.
+        One borrower at a time: a sudo prompt comes from another thread than the commands.
         """
-        self._borrow_ack.clear()
-        self._borrow_release.clear()
-        borrowed = False
-        for _ in range(10):
-            if self.session.interrupt_prompt(BORROW_MARK):
-                borrowed = True
-                break
-            time.sleep(0.05)
-        if borrowed:
-            self._borrow_ack.wait(timeout=2.0)
-        try:
-            yield
-        finally:
-            self._borrow_release.set()
+        with self._borrow_lock:
+            self._borrow_ack.clear()
+            self._borrow_release.clear()
+            borrowed = False
+            for _ in range(tries):
+                if self.session.interrupt_prompt(BORROW_MARK):
+                    borrowed = True
+                    break
+                time.sleep(0.05)
+            if borrowed:
+                borrowed = self._borrow_ack.wait(timeout=2.0)
+            try:
+                yield borrowed
+            finally:
+                self._borrow_release.set()
 
     def run(self):
         """The thread body: prompt, classify, enqueue; never dies silently."""

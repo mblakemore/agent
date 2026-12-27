@@ -6,6 +6,7 @@ Phase 2 (streaming): Live token count + t/s in the terminal title bar.
 Phase 3 (done):      Dim summary line, terminal title reset.
 """
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -159,6 +160,20 @@ def _interactive():
     return True
 
 
+_held = threading.Event()
+
+
+@contextlib.contextmanager
+def held():
+    """No spinner redraws while something else (a password prompt) has the terminal line."""
+    _held.set()
+    try:
+        time.sleep(0.12)        # a frame being drawn finishes
+        yield
+    finally:
+        _held.clear()
+
+
 class StreamStatus:
     def __init__(self, emit=None):
         self._stop = threading.Event()
@@ -236,6 +251,9 @@ class StreamStatus:
     def _spin(self):
         i = 0
         while not self._stop.is_set():
+            if _held.is_set():
+                self._stop.wait(0.1)
+                continue
             elapsed = time.monotonic() - self._start_time
             frames = _get_frames()
             frame = frames[i % len(frames)]

@@ -21,6 +21,8 @@ from pathlib import Path
 
 from .file import _accessed_files
 
+import sudo_prompt as _sudo
+
 try:
     import monitor_bus as _bus
 except ImportError:  # a harness without the bus: sessions are polled, as before
@@ -993,10 +995,15 @@ def fn(command: str = "", session_id: str = "", timeout: float = 120,
         return _no_bash_error()
 
     # ── Background execution ──────────────────────────────────────────
+    # No command may read the keyboard behind the input box: it gives up the terminal, and
+    # its sudo asks through the agent's own prompt (sudo_prompt.py).
+    _argv = _sudo.detached_argv([_bash, '-c', f'exec 2>&1; {command}'])
+    _ask_token, _auto_env = _sudo.BROKER.register(command, run_cwd, _auto_env,
+                                                  foreground=not background)
     if background:
         try:
             proc = subprocess.Popen(
-                [_bash, '-c', f'exec 2>&1; {command}'],
+                _argv,
                 cwd=run_cwd,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -1006,6 +1013,7 @@ def fn(command: str = "", session_id: str = "", timeout: float = 120,
                 env=_auto_env,
             )
         except Exception as e:
+            _sudo.BROKER.forget(_ask_token)
             return f"Error: starting background command: {e}"
         sid, session, split_note = _own_session_if_busy(sid, session)
         sink = _open_log_sink(sid, home_cwd)
@@ -1014,7 +1022,11 @@ def fn(command: str = "", session_id: str = "", timeout: float = 120,
         session["last_rc"] = None
         session["log_path"] = sink.path if sink else None
         _track_session(sid, command)
-        t = threading.Thread(target=_read_bg_output, args=(proc, session, sink, sid), daemon=True)
+        def _read_then_forget():
+            _read_bg_output(proc, session, sink, sid)
+            _sudo.BROKER.forget(_ask_token)
+
+        t = threading.Thread(target=_read_then_forget, daemon=True)
         t.start()
         return (f"[session: {sid}]{split_note}\nCommand started in background. Its exit "
                 f"arrives by itself; wait() blocks until it (or anything else) does. Poll "
@@ -1036,7 +1048,7 @@ def fn(command: str = "", session_id: str = "", timeout: float = 120,
     _saved_modes = _terminal_modes()
     try:
         proc = subprocess.Popen(
-            [_bash, '-c', f'exec 2>&1; {command}'],
+            _argv,
             cwd=run_cwd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -1046,6 +1058,7 @@ def fn(command: str = "", session_id: str = "", timeout: float = 120,
             env=_auto_env,
         )
     except Exception as e:
+        _sudo.BROKER.forget(_ask_token)
         return f"Error: running command: {e}"
 
     deadline = _time.monotonic() + timeout
@@ -1095,6 +1108,7 @@ def fn(command: str = "", session_id: str = "", timeout: float = 120,
     _POLL_INTERVAL = 0.05  # 50 ms — responsive to double-Escape
     _detach_at = _time.monotonic() + _DETACH_AFTER_S if (_auto_detach and timeout > _DETACH_AFTER_S) else None
 
+    _tick = _time.monotonic()
     try:
         while not _reader_done.wait(timeout=_POLL_INTERVAL):
             if _cancel_available and _cancel_mod.is_cancelled():
@@ -1102,6 +1116,11 @@ def fn(command: str = "", session_id: str = "", timeout: float = 120,
                 proc.wait()
                 reader_thread.join(timeout=1.0)
                 raise _cancel_mod.CancelledError()
+            if _sudo.BROKER.asking(_ask_token):     # the user is typing: the clock stops
+                _now = _time.monotonic()
+                deadline += _now - _tick
+                _detach_at = _detach_at + _now - _tick if _detach_at is not None else None
+            _tick = _time.monotonic()
             if _detach_at is not None and _time.monotonic() > _detach_at:
                 # Still running: hand the process to the session and return.
                 detached = True
@@ -1114,7 +1133,10 @@ def fn(command: str = "", session_id: str = "", timeout: float = 120,
                 break
     finally:
         # Ensure the reader thread always finishes before we proceed.
-        if not detached:
+        if detached:
+            _sudo.BROKER.detached(_ask_token)
+        else:
+            _sudo.BROKER.forget(_ask_token)
             reader_thread.join(timeout=2.0)
         _restore_terminal_modes(_saved_modes)
 
@@ -1141,6 +1163,7 @@ def fn(command: str = "", session_id: str = "", timeout: float = 120,
             proc.wait()
             session["bg_output"] = "".join(output_parts)
             session["last_rc"] = proc.returncode
+            _sudo.BROKER.forget(_ask_token)
             _session_finished(sid, session, proc.returncode)
 
         threading.Thread(target=_mirror, daemon=True).start()

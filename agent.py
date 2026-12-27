@@ -89,6 +89,7 @@ except ImportError:
     class CircuitBreakerError(Exception):
         pass
 import spinner as _spinner
+import sudo_prompt as _sudo_prompt
 from spinner import StreamStatus
 from token_utils import count_tokens_from_message
 from tools import MAP_FN, tools, load_extra_tools
@@ -3884,6 +3885,9 @@ class _Session:
         # input(), which cannot host a concurrent line).
         _iv = _config.get("interactive") if isinstance(_config, dict) else None
         self._live_input = bool(_iv.get("live_input", True)) if isinstance(_iv, dict) else True
+        # sudo in the agent's commands asks through our own prompt when someone is at the keyboard.
+        _sudo_prompt.BROKER.enabled = bool(
+            sys.stdin.isatty() and (not isinstance(_iv, dict) or _iv.get("sudo_prompt", True)))
         if self.tui and not self.auto:
             import tui as _tuimod
             if _tuimod._AVAILABLE and self._live_input:
@@ -4137,6 +4141,7 @@ class _Session:
             set_tui_mode(True)   # input app owns the keyboard continuously
             _SLASH_HOLD["active"] = True   # the consumer below dispatches slash lines
             self._live_in.start()
+            _sudo_prompt.BROKER.borrow = lambda: self._live_in.borrowed_terminal(tries=100)
             try:
                 # Items on this bus are (kind, str). Anything else is a defect in whatever
                 # produced it, and the consumer below cannot safely act on one: the exit-marker
@@ -4204,6 +4209,7 @@ class _Session:
                                      self.gen["presence_penalty"], self.max_tokens, self.ctx_size,
                                      async_summarizer=self._async_summarizer)
             finally:
+                _sudo_prompt.BROKER.borrow = None
                 self._live_in.stop()
                 # Stop the input app cleanly so prompt_toolkit erases its render
                 # and the terminal is left on a fresh line, not mid-paint. Two
