@@ -366,6 +366,40 @@ def _wait_for_exit(proc, seconds):
     return True
 
 
+def polled_session(args):
+    """The id of the still-running background session this call only looks at: a poll by
+    session_id, or a command that reads the session's log file. Else None."""
+    if not isinstance(args, dict):
+        return None
+    command, sid = args.get("command"), args.get("session_id")
+
+    def live(session):
+        p = session.get("bg_proc")
+        return p is not None and p.poll() is None
+    if not command:
+        return sid if isinstance(sid, str) and sid in _sessions and live(_sessions[sid]) else None
+    if isinstance(command, str):
+        for sid, session in list(_sessions.items()):
+            path = session.get("log_path")
+            if path and os.path.basename(path) in command and live(session):
+                return sid
+    return None
+
+
+def _poll_note(session, wait):
+    """A line for the 3rd, 6th, 12th … look at a job that is still running, by a caller that
+    does not block for it: each look is a whole model request."""
+    if wait >= 30:
+        session["polls"] = 0
+        return ""
+    n = session["polls"] = session.get("polls", 0) + 1
+    if n % 3 or (n // 3) & (n // 3 - 1):
+        return ""
+    return (f"\n[checked {n} times without waiting. To block until it exits, call this again with "
+            f"wait=300; or go on with other work, its exit arrives by itself. If it should be "
+            f"done by now, look at what it is stuck on.]")
+
+
 def _log_note(session):
     p = session.get("log_path")
     return f"; full output: {p}" if p else ""
@@ -785,7 +819,7 @@ def fn(command: str = "", session_id: str = "", timeout: float = 120,
             output = session.get("bg_output", "")
             tail = output[-4000:] if len(output) > 4000 else output
             return (f"[session: {sid}] (still running) wait=N blocks up to N s for it "
-                    f"to finish{_log_note(session)}\n{tail}")
+                    f"to finish{_log_note(session)}\n{tail}{_poll_note(session, wait)}")
         if session.get("last_rc") is not None:
             # Finished on an earlier poll: the result stays readable (a tool
             # result compressed away in the conversation is not lost).
@@ -800,6 +834,7 @@ def fn(command: str = "", session_id: str = "", timeout: float = 120,
         session["last_rc"] = None
         session["log_path"] = None
         session["bg_output"] = ""
+        session["polls"] = 0
 
     # ── Guards ────────────────────────────────────────────────────────
 

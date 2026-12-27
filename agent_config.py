@@ -162,6 +162,10 @@ DEFAULTS = {
         "goal": "",
         "deliverables": [],
         "goal_anchor_fracs": [0.5, 0.8],
+        # The same tool call this many times in a row, or the same result this many times among
+        # the latest ones, draws a "try something else". Looking at a background job that is
+        # still running is never counted. 0 = both checks off.
+        "tool_loop_threshold": 3,
         # F7: the same read-class call repeated n times within `window` turns is a stall
         # signature sharper than "no edits lately"; one nudge per unique call, not a nag.
         "repeat_read_nudge": {"n": 3, "window": 6},

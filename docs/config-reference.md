@@ -137,7 +137,8 @@ Each of these has a flag of the same meaning; the flag wins. See [Headless runs]
 | `goal` | `""` | The run's stated goal, injected as an anchor at `goal_anchor_fracs`. `--goal` overrides it. Derived from a `GOAL:` stanza in the prompt when the result contract is armed. |
 | `deliverables` | `[]` | Paths or globs the run must produce. A final `done` while one is absent draws a correction. `--deliverable` (repeatable) overrides it; derived from a `DELIVERABLE:` stanza when the result contract is armed. |
 | `goal_anchor_fracs` | `[0.5, 0.8]` | Fractions of the deadline (or of the turn budget without one) at which the goal anchor is injected. |
-| `repeat_read_nudge` | `{"n": 3, "window": 6}` | The same read-class call (tool plus arguments) repeated `n` times within `window` turns draws one nudge naming the read, once per unique call. |
+| `tool_loop_threshold` | `3` | The same tool call (or batch of calls) this many times in a row is not run again, and the model is told to try something else; the same result this many times among the latest results (6, or twice the threshold if that is more) draws a similar note. Raise it for work that repeats a call on purpose; `0` turns both checks off. Checking on a background job that is still running, by `session_id`, by reading its log, or with `wait` or `sleep`, is never counted. |
+| `repeat_read_nudge` | `{"n": 3, "window": 6}` | The same read-class call (tool plus arguments) repeated `n` times within `window` turns draws one nudge naming the read, once per unique call. Checking on a running background job does not count. |
 
 ## `limits`
 

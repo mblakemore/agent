@@ -278,6 +278,17 @@ def _live_background_work():
         return []
 
 
+def _is_live_poll(name, args):
+    """True when a call only looks at, or waits for, background work that is still running.
+    Its repeats and unchanged results are the normal case, not a loop."""
+    if name == "exec_command":
+        polled = getattr(sys.modules.get("tools.exec_command"), "polled_session", None)
+        if polled is None or not polled(args):
+            return False
+        return _is_read_only_command(args.get("command"))
+    return name in ("wait", "sleep") and bool(_live_background_work())
+
+
 def _background_work_note(bg):
     ids = ", ".join(f'"{i}"' for i, _d in bg)
     return (f"{len(bg)} background job(s) you started are still running: "
@@ -732,6 +743,15 @@ def _repeat_read_check(seen, key, turn, n=3, window=6, latched=None):
         latched.add(key)
         return True
     return False
+
+
+def _tool_loop_threshold():
+    """``cycle.tool_loop_threshold``: 0 = off; 1 would refuse every call, so it means 2."""
+    cycle = _config.get("cycle")
+    n = cycle.get("tool_loop_threshold", 3) if isinstance(cycle, dict) else 3
+    if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+        return 3
+    return max(2, n) if n else 0
 
 
 def _read_call_key(func_name, func_args):
@@ -4912,14 +4932,14 @@ class _Run:
 
         # Detect tool-call loops: same command signature repeated N times.
         self._recent_tool_sigs = []  # list of (frozenset of (name, args_hash)) tuples
-        self._TOOL_LOOP_THRESHOLD = 3  # inject correction after 3 identical batches
+        self._TOOL_LOOP_THRESHOLD = _tool_loop_threshold()  # identical batches before a correction
 
         # Semantic result-loop detection: same tool returning same result despite
         # different arguments.  Catches cases where the batch-signature detector
         # misses because args vary slightly each time.
         self._recent_tool_results = []  # list of (func_name, result_hash) tuples
-        self._RESULT_LOOP_WINDOW = 8
-        self._RESULT_LOOP_THRESHOLD = 3
+        self._RESULT_LOOP_THRESHOLD = self._TOOL_LOOP_THRESHOLD
+        self._RESULT_LOOP_WINDOW = max(6, 2 * self._RESULT_LOOP_THRESHOLD)
 
         # Per-call dedup cache. Maps (func_name, args_md5) → {
         #   "call_idx": int, "summary": str (first 80 chars), "tokens": int
@@ -5000,6 +5020,7 @@ class _Run:
         # files without writing or executing anything. After the threshold, inject a
         # nudge to commit to the fix rather than reading more files.
         self._read_only_turns = 0
+        self._turn_polled = False      # a resumed run starts past turn 1
         self._READ_ONLY_NUDGE_THRESHOLD = 5
         self._cur_req_sig = None       # _request_signature of the request being sent (see _CACHE_REQ)
         self._READ_ONLY_NUDGE_THRESHOLD = 5
@@ -5485,9 +5506,10 @@ class _Run:
         if self.turn > 1:
             if self._turn_had_action:
                 self._read_only_turns = 0
-            else:
+            elif not self._turn_polled:
                 self._read_only_turns += 1
         self._turn_had_action = False  # reset for this turn
+        self._turn_polled = False      # a turn that only checked on running background work
         self._turn_t0 = time.monotonic()
         self._turn_in_tokens = 0
         self._turn_out_tokens = 0
@@ -6931,7 +6953,10 @@ class _Run:
         # is the pre-death loop signature (an overrun log showed the model cycling re-reads of
         # its own files for its final minutes). A substantive batch (edit/write/exec) resets the
         # window — the model acted on what it read. The latch survives: one nudge per key.
-        if not _substantive:
+        self._turn_polled = all(_is_live_poll(_get_tc_name(tc), _get_tc_args(tc)) for tc in self.tool_calls)
+        if self._turn_polled:
+            pass
+        elif not _substantive:
             for _tc in self.tool_calls:
                 _k = _read_call_key(_get_tc_name(_tc), _get_tc_args(_tc))
                 if _repeat_read_check(self._repeat_seen, _k, self.turn, self._REPEAT_READ_N, self._REPEAT_READ_WINDOW, self._repeat_latched):
@@ -6947,6 +6972,9 @@ class _Run:
             self._repeat_seen.clear()
         if _substantive:
             self._consecutive_text_only = 0
+        if self._turn_polled:
+            self._recent_tool_sigs.clear()
+            return None
 
         # Detect tool-call loops: if the same set of tool calls (by name +
         # args hash) repeats N times, the model is stuck.  Inject a correction
@@ -6967,7 +6995,7 @@ class _Run:
                 _repeat += 1
             else:
                 break
-        if _repeat >= self._TOOL_LOOP_THRESHOLD:
+        if 0 < self._TOOL_LOOP_THRESHOLD <= _repeat:
             self.log.warning("Tool-call loop detected: same batch repeated %d times", _repeat)
             # Remove the assistant message that requested these tool calls
             self.conversation_history.pop()
@@ -8347,6 +8375,7 @@ class _Run:
         _result_is_noise = (
             not self.result_str.strip()
             or bool(_EXIT_ONLY_RE.match(self.result_str.strip()))
+            or _is_live_poll(self.func_name, self.func_args)
         )
         if not _result_is_noise:
             _res_hash = hashlib.md5(
@@ -8357,10 +8386,10 @@ class _Run:
             if len(self._recent_tool_results) > self._RESULT_LOOP_WINDOW:
                 self._recent_tool_results.pop(0)
         _same_result_count = sum(
-            1 for k in self._recent_tool_results[-6:]
+            1 for k in self._recent_tool_results
             if k == self._tool_result_key
         ) if not _result_is_noise else 0
-        if _same_result_count >= self._RESULT_LOOP_THRESHOLD:
+        if 0 < self._RESULT_LOOP_THRESHOLD <= _same_result_count:
             self.log.warning(
                 "Semantic result loop: %s returned same result %d times",
                 self.func_name, _same_result_count)
