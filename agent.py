@@ -8061,8 +8061,13 @@ class _Run:
             if any(i >= self._head for i in _rewritten):
                 self.summary_state["_rewrote_window"] = True   # alarm for the cache.miss log
         else:
-            _summ.compress_repeated_tool_results(self.conversation_history, self.func_name, self.log,
-                                            pressure=_summ.history_pressure(self.conversation_history))
+            # Only what is sent presses on the window (`_head`: where the last one began). By the
+            # whole stored history, every session past a few dozen turns counted as full, and
+            # each command cost the model the previous one's output (500 of 599 in one session).
+            _summ.compress_repeated_tool_results(
+                self.conversation_history, self.func_name, self.log,
+                pressure=_summ.history_pressure(self.conversation_history,
+                                                start=self.summary_state.get("_head") or 0))
 
         # Consecutive edit_file failure guard: after 2 consecutive
         # old_string-not-found failures on the same file, inject a

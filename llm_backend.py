@@ -985,7 +985,8 @@ class LlamacppBackend:
             text = choice["message"]["content"].strip()
             ok = True
             if choice.get("finish_reason") == "length":
-                log.warning("backend.complete: the reply was cut off at %d tokens", request_body["max_tokens"])
+                log.warning("backend.complete: the reply was cut off at %d tokens (asked: %s…)",
+                            request_body["max_tokens"], " ".join(prompt[:80].split()))
                 return CutText(text)
             return text
         finally:

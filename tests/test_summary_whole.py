@@ -89,3 +89,24 @@ def test_an_empty_reply_keeps_the_last_summary(llama, monkeypatch):
 def test_a_small_summary_is_not_halved_away():
     assert S.shrink_summary("x" * 1199) is None and S.shrink_summary("") is None
     assert S.shrink_summary("GOAL: x\n" + "- done\n" * 300).startswith("GOAL: x\n- done")
+
+
+@pytest.mark.parametrize("head, kept", [(180, True), (0, False)])
+def test_a_long_stored_history_does_not_press_on_the_window(monkeypatch, head, kept):
+    """llama.cpp: older results are compressed when the sent window is full, not the session long."""
+    import agent
+    history = [{"role": "tool", "name": "exec_command", "content": f"{i} " + "word " * 400} for i in range(200)]
+    monkeypatch.setitem(S.DEPS, "config", lambda: {"context": {"ctx_size": 32768}})
+    monkeypatch.setattr(S, "summarize_for_compression", lambda content, *_a: "[compressed]")
+    monkeypatch.setattr(agent, "_prompt_caching_backend", lambda: False)
+    run = agent._Run.__new__(agent._Run)
+    run.__dict__.update(tool_id="t", func_name="exec_command", func_args={"command": "ls"}, result_str="new " * 100,
+                        conversation_history=history, summary_state={"text": "", "up_to": 0, "_head": head},
+                        log=MagicMock())
+    with patch.object(S, "compress_repeated_tool_results", wraps=S.compress_repeated_tool_results) as call:
+        try:
+            run._record_result()
+        except AttributeError:      # what comes after the result is stored is not under test
+            pass
+    assert call.called
+    assert history[-2]["content"].startswith("199 ") is kept
