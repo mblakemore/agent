@@ -32,7 +32,7 @@
   <main id="main">
     <p class="eyebrow">Install</p>
 <h1>Install</h1>
-<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/install.md"><code>docs/install.md</code></a> · last changed 2026-12-27 (c6a896a)</p>
+<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/install.md"><code>docs/install.md</code></a> · last changed 2026-12-27 (b8e8192)</p>
 <p><code>agent.py</code> is cross-platform Python. Installing it is separate from getting a model server
 running — that is <a href="setup.html">Setup</a>.</p>
 <p>It needs Python 3.10 or newer: Ubuntu 22.04+, Debian 12+, or a Homebrew or python.org Python
@@ -129,6 +129,14 @@ with <code>-a</code> or <code>-r</code> and piped runs never update. Your change
 </tr>
 </tbody>
 </table></div>
+<p>While a session runs, it checks again in the background, every 6 hours
+(<a href="config-reference.html#preferences"><code>preferences.auto_update_hours</code></a>). A new version is pulled in
+without interrupting anything, and the bottom toolbar shows <strong>Updates applied, use /restart</strong>: the
+session keeps running the old version until then. If the update needs you first, because it
+changes files you changed or needs other Python packages, nothing is touched and the toolbar shows
+<strong>Update available, use /restart</strong>. Several agents can run from one checkout: whichever pulls, the
+others notice within 10 minutes that the code on disk is newer than theirs and show it too. A pull
+that changes only docs or tests shows nothing.</p>
 <p>After a restart the model asked for, nobody may be there to answer, so a question means no update.</p>
 <p>If the new version needs other Python packages, they are installed into the venv first. Outside a
 venv the update stops and says what to run. If the new version doesn't start, the old one and your
