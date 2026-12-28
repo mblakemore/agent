@@ -87,10 +87,10 @@ def test_a_long_line_is_cut_around_its_match(tmp_path, limit):
 
 
 def test_the_harness_limit_stays_under_the_spill(monkeypatch):
-    assert tools.RUNTIME["result_max_chars"]() >= 4000
+    assert tools.RUNTIME["result_max_chars"]() >= 3000
     monkeypatch.setattr(agent, "_tool_result_spill_cap", lambda: 20000)
     monkeypatch.setattr(agent, "_local_prefix_backend", lambda: False)
     assert agent._search_result_cap() == 20000
     monkeypatch.setattr(agent, "_local_prefix_backend", lambda: True)
     monkeypatch.setattr(agent._cw, "context_budget", lambda *a: 16600)
-    assert agent._search_result_cap() == 11620
+    assert agent._search_result_cap() == 5810

@@ -2859,11 +2859,13 @@ def _tool_result_spill_cap():
 
 def _search_result_cap():
     """The characters a search may return: what would not be spilled, and on a local server's
-    small window a fifth of it at most (about 3.5 characters a token)."""
+    small window a tenth of it (about 3.5 characters a token): at a fifth the window filled
+    and was summarized twice as often. File reads have no such limit: the model reads on in
+    half of the cut ones, and those turns cost what the smaller window saves."""
     cap = _tool_result_spill_cap() or _MAX_TOOL_RESULT_CHARS
     if _local_prefix_backend():
         ctx = _config["context"]
-        cap = min(cap, max(4000, int(_cw.context_budget(ctx["ctx_size"], ctx["max_tokens"]) * 0.7)))
+        cap = min(cap, max(3000, int(_cw.context_budget(ctx["ctx_size"], ctx["max_tokens"]) * 0.35)))
     return min(cap, _MAX_TOOL_RESULT_CHARS)
 
 
