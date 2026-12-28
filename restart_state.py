@@ -14,6 +14,8 @@ import sys
 import time
 
 STATE = {"requested": False, "by": "", "reason": "", "at": 0.0,
+            "cut": False,        # it stopped a running turn, or came with messages nobody had answered
+            "monitors": [],      # the specs of the monitors that ran, to arm again
             "resumed": None,     # the checkpoint's restart record, when this run follows one
             "recent": []}        # times of recent restarts (carried in the checkpoint)
 LIMIT, WINDOW_S = 3, 600
@@ -40,8 +42,8 @@ def request(by="command", reason=""):
     STATE.update(requested=True, by=by, reason=reason, at=time.time())
     STATE["recent"].append(STATE["at"])
     return True, ("restart requested: when this turn ends the process re-executes itself with -c "
-                  "and this session continues from its checkpoint (same history, loaded tools and "
-                  "skills; monitors armed with persist come back, the rest do not)")
+                  "and this session continues from its checkpoint (same history, loaded tools, skills "
+                  "and monitors; background commands are stopped)")
 
 
 def restart_argv(argv):

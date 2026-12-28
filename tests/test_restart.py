@@ -30,7 +30,7 @@ def _fresh_restart_state():
     import tools as registry
     saved = copy.deepcopy(agent._RESTART)
     agent._RESTART.update({"requested": False, "by": "", "reason": "", "at": 0.0,
-                           "resumed": None, "recent": []})
+                           "resumed": None, "recent": [], "cut": False, "monitors": []})
     registry.RUNTIME["request_restart"] = agent._request_restart
     registry.GATES["restart"] = agent._restart_gate
     if not isinstance(agent._config.get("preferences"), dict):
@@ -277,6 +277,12 @@ def test_resume_prompt_not_after_a_keyboard_restart(monkeypatch):
 def test_resume_prompt_empty_waits_at_the_prompt(monkeypatch):
     assert _resume_run(monkeypatch, {"by": "tool", "reason": "", "at": 1.0}, "") == []
     assert _resume_run(monkeypatch, None, "continue") == []
+
+
+def test_a_keyboard_restart_goes_on_only_with_a_turn_it_cut(monkeypatch):
+    calls = _resume_run(monkeypatch, {"by": "command", "at": 1.0, "cut": True}, "")
+    assert len(calls) == 1 and calls[0][-1]["content"] == "ok"      # nothing put in the user's mouth
+    assert _resume_run(monkeypatch, {"by": "command", "at": 1.0, "cut": False}, "") == []
 
 
 def test_restart_resume_prompt_reads_the_config(monkeypatch):

@@ -4,8 +4,8 @@ code now on disk (agent.py, a tool, a skill file, the config).
 What `/restart` does from the keyboard: when the turn that called this tool ends, the
 checkpoint is written, the session is torn down like an 'exit', and main() replaces the
 process with `python agent.py <the same arguments> -c`: same pid, terminal and tmux pane;
-the history, loaded tools and skills come back from the checkpoint, monitors armed with
-persist come back from .agent/monitors.json, other monitors and background jobs do not.
+the history, loaded tools, skills and running monitors come back; background commands are
+stopped, and the resumed session is told which.
 With `preferences.restart_resume_prompt` set, the resumed session gets that text as the
 user's message and runs a turn at once; otherwise it waits at the prompt.
 
@@ -40,7 +40,7 @@ definition = {
             "and this same session continues from its checkpoint on the code now on disk. "
             "Use it after the harness, a tool, a skill or the config changed on disk. Say "
             "what you are about to do first; nothing more happens in this turn after the "
-            "call. Monitors without persist and background jobs are lost. The session "
+            "call. Monitors come back; background commands are stopped. The session "
             "resumes with the configured resume prompt when there is one, else waits at "
             "the prompt until someone types or a monitor pings."
         ),

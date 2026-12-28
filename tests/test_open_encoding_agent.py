@@ -103,7 +103,7 @@ class TestAgentOpenEncoding(unittest.TestCase):
         """Static: the checkpoint write open() (checkpoint.py) must use encoding='utf-8'."""
         src = _src(CHECKPOINT_PY)
         self.assertTrue(
-            self._has_utf8(src, 'open(CHECKPOINT_PATH, "w"'),
+            self._has_utf8(src, 'open(tmp, "w"'),
             "checkpoint.save() must open the checkpoint file with encoding='utf-8'. "
             "See plan/CICD/improvements/0044-open-encoding-agent.md.",
         )

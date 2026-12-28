@@ -20,6 +20,9 @@ import restart_state as _restart
 import skills as _skills
 import tools as _registry
 
+# What else a resumed session needs to go on as it was: agent.py registers name -> callable
+# (JSON-able value) in CARRY; what the loaded checkpoint had is in RESUMED.
+CARRY, RESUMED = {}, {}
 CKPT_TURN = {"turn": 0}         # the turn the newest checkpoint carries (for a boundary save)
 
 AGENT_DIR = os.path.join(os.getcwd(), ".agent")
@@ -147,6 +150,40 @@ def prune_old_thinking(conversation_history):
     return out
 
 
+def _files_read():
+    """[path, mtime] of every file read or written this session: editing one needs that."""
+    from tools.file import _accessed_files
+    out = []
+    for path in list(_accessed_files):
+        try:
+            out.append([path, os.stat(path).st_mtime_ns])
+        except OSError:
+            pass
+    return out
+
+
+def _restore_files_read(items):
+    """Files that did not change since count as read again; a changed one must be read first."""
+    from tools.file import _accessed_files
+    for item in items if isinstance(items, list) else []:
+        try:
+            path, mtime = item
+            if os.stat(path).st_mtime_ns == mtime:
+                _accessed_files.add(path)
+        except (OSError, TypeError, ValueError):
+            pass
+
+
+def _carried():
+    out = {}
+    for name, get in CARRY.items():
+        try:
+            out[name] = get()
+        except Exception:  # noqa: BLE001 - an extra must not cost the checkpoint
+            pass
+    return out
+
+
 def save(conversation_history, summary_state, turn, initial_files,
                      clean_exit=False):
     """Save conversation state so the session can be resumed with -c.
@@ -154,7 +191,11 @@ def save(conversation_history, summary_state, turn, initial_files,
     clean_exit=True means the session ended normally (text-only stop or
     completion signal).  False means mid-turn (tool loop) or cancelled.
     -c uses this flag to pick an appropriate resume message.
+
+    Written beside the old file and moved over it, so a process killed half way leaves
+    the last good one. False when it could not be written.
     """
+    tmp = f"{CHECKPOINT_PATH}.tmp"
     try:
         checkpoint = {
             "conversation_history": prune_old_thinking(strip_checkpoint_reads(conversation_history)),
@@ -166,15 +207,25 @@ def save(conversation_history, summary_state, turn, initial_files,
             "loaded_tools": list(_registry.LOADED),
             "loaded_skills": list(_skills.LOADED),
             "restart": ({"by": _restart.STATE["by"], "reason": _restart.STATE["reason"], "at": _restart.STATE["at"],
+                         "cut": bool(_restart.STATE.get("cut")), "monitors": _restart.STATE.get("monitors") or [],
                          "recent": list(_restart.STATE["recent"])} if _restart.STATE["requested"]
                         else {"recent": list(_restart.STATE["recent"])}),
+            "files_read": _files_read(),
+            "carry": _carried(),
         }
         CKPT_TURN["turn"] = turn
         os.makedirs(os.path.dirname(CHECKPOINT_PATH), exist_ok=True)
-        with open(CHECKPOINT_PATH, "w", encoding="utf-8") as f:
-            json.dump(checkpoint, f)
-    except Exception:
-        pass  # best-effort, don't crash the agent
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(checkpoint, f, default=str)
+        os.replace(tmp, os.path.realpath(CHECKPOINT_PATH))
+        return True
+    except Exception as e:  # noqa: BLE001 - don't crash the agent
+        logging.getLogger("agent").error("checkpoint not written: %s: %s", type(e).__name__, e)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
 
 
 def load():
@@ -195,6 +246,9 @@ def load():
         _rs = cp.get("restart") if isinstance(cp.get("restart"), dict) else {}
         _restart.STATE["recent"] = [t for t in (_rs.get("recent") or []) if isinstance(t, (int, float))]
         _restart.STATE["resumed"] = _rs if _rs.get("at") else None
+        _restore_files_read(cp.get("files_read"))
+        RESUMED.clear()
+        RESUMED.update(cp["carry"] if isinstance(cp.get("carry"), dict) else {})
         return (
             cp["conversation_history"],
             cp["summary_state"],

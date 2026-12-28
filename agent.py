@@ -1438,6 +1438,50 @@ def _restart_resume_prompt():
     return text.strip() if isinstance(text, str) else ""
 
 
+def _carry_calibration():
+    """What this session measured about its server. Without it a resumed session starts with the
+    guessed margins and pushes recent work out of the window (35 messages in view became 9)."""
+    return {"for": _calibration_key(), "ratio": _cw.TOKEN_CAL["ratio"], "n": _cw.TOKEN_CAL["n"],
+            "n_ctx": _REPLY["n_ctx"], "window": _REPLY.get("window", 0), "raised": _REPLY["raised"]}
+
+
+def _calibration_key():
+    return [getattr(_main_backend, k, None) for k in ("kind", "base_url", "model")]
+
+
+def _restore_carried(log):
+    """Put back what the checkpoint carried beside the history (checkpoint.CARRY)."""
+    global _pinned_instructions
+    got = _ckpt.RESUMED
+    if isinstance(got.get("pinned"), str) and got["pinned"]:
+        _pinned_instructions = got["pinned"]
+    cal = got.get("calibration")
+    if not isinstance(cal, dict) or cal.get("for") != _calibration_key() or not cal.get("n"):
+        return
+    try:
+        _cw.TOKEN_CAL.update(ratio=float(cal["ratio"]), n=int(cal["n"]))
+        if _reply_facts()[0] and _REPLY["n_ctx"] == cal.get("n_ctx"):
+            _REPLY.update(raised=int(cal.get("raised") or 0), window=min(_REPLY["window"], int(cal.get("window") or 0)))
+    except (KeyError, TypeError, ValueError):
+        return
+    log.info("CONTINUE: token calibration %.2f (n=%d) carried over", _cw.TOKEN_CAL["ratio"], _cw.TOKEN_CAL["n"])
+
+
+def _stopped_work_note(work):
+    """Background commands end with the process: the resumed model must know, and where the
+    output they had is."""
+    sessions = getattr(sys.modules.get("tools.exec_command"), "_sessions", {})
+    lines = []
+    for sid, what in work:
+        path = (sessions.get(sid) or {}).get("log_path")
+        lines.append(f"- {what}" + (f" (its output so far: {path})" if path else ""))
+    return (_RUNTIME_NOTE_HEAD + "\nThe restart stopped this background work before it finished; "
+            "start it again if you still need it:\n" + "\n".join(lines))
+
+
+_ckpt.CARRY.update(calibration=_carry_calibration, pinned=lambda: _pinned_instructions)
+
+
 def _restart_gate():
     """The restart tool exists only with `preferences.restart_tool` true."""
     try:
@@ -3869,7 +3913,9 @@ class _Session:
                 if _RESTART["resumed"]:
                     self.log.info("CONTINUE: after a restart by %s (%s)", _RESTART["resumed"].get("by"),
                              _RESTART["resumed"].get("reason") or "no reason given")
+                    _SERVERS_SEEN.add(getattr(_main_backend, "base_url", None))   # it answered before the restart
                 _cp_lead = self.initial_files
+                _restore_carried(self.log)
                 self.initial_files = _lead_reload(self.initial_files, self.log)
                 # The disk copy takes its place in the history too: an untrimmed window
                 # sends the history, not the lead slot, so without this an edit made
@@ -4040,6 +4086,9 @@ class _Session:
             _restored = monitor_bus.restore_persisted()
             if _restored:
                 self.log.info("re-armed persistent monitors: %s", ", ".join(_restored))
+            _again = monitor_bus.rearm((_RESTART.get("resumed") or {}).get("monitors"))
+            if _again:
+                self.log.info("monitors running before the restart armed again: %s", ", ".join(_again))
             _sched = schedule_bus.restore()
             if _sched:
                 self.log.info("schedules active: %s", ", ".join(_sched))
@@ -4048,8 +4097,10 @@ class _Session:
 
         # A restart the model asked for comes back to work, not to the prompt: the configured
         # text (preferences.restart_resume_prompt) goes in as the user's message and one turn
-        # runs before the input loop, as an initial prompt would. A keyboard /restart returns
-        # to the prompt. Auto mode resumes its run anyway.
+        # runs first in the input loop. A keyboard /restart that cut off a turn goes on with that
+        # turn; typed at an idle prompt it returns there. Auto mode resumes its run anyway.
+        self._resume_run = bool(self.continue_mode and self.start_turn > 0 and not self.auto
+                                and (_RESTART.get("resumed") or {}).get("cut"))
         _resume_text = _restart_resume_prompt() if (self.continue_mode and self.start_turn > 0 and not self.auto) else ""
         _cont = getattr(self, "_continue_prompt", "") if (self.continue_mode and self.start_turn > 0
                                                           and not self.auto) else ""
@@ -4059,10 +4110,21 @@ class _Session:
             _emit("on_user_message", self.initial_prompt if _cont else _resume_text)
             _add_user_turn(self.conversation_history, _resume_text)
             self.log.info("RESTART: resuming with the configured prompt (%d chars)", len(_resume_text))
-            run_agent_single(self.conversation_history, self.summary_state, self.initial_files, self.log,
-                             self.gen["temperature"], self.gen["top_p"], self.gen["top_k"],
-                             self.gen["presence_penalty"], self.max_tokens, self.ctx_size,
-                             async_summarizer=self._async_summarizer)
+            self._resume_run = True
+        elif self._resume_run:
+            _emit("on_notice", "info", "[Going on with the turn the restart cut off; esc-esc stops it]")
+            self.log.info("RESTART: going on with the turn it cut off")
+
+    def _run_resumed(self):
+        """The turn a resumed session starts with, once the input line is up: so typing to it
+        and esc-esc work during it."""
+        if not getattr(self, "_resume_run", False):
+            return
+        self._resume_run = False
+        run_agent_single(self.conversation_history, self.summary_state, self.initial_files, self.log,
+                         self.gen["temperature"], self.gen["top_p"], self.gen["top_k"],
+                         self.gen["presence_penalty"], self.max_tokens, self.ctx_size,
+                         async_summarizer=self._async_summarizer)
 
     def _first_prompt(self):
         """The initial prompt's turn; in auto mode the whole run, the result file and the exit."""
@@ -4258,6 +4320,7 @@ class _Session:
                 # that takes the whole machine down rather than just this loop.
                 _bad_items = 0
                 _MAX_BAD_ITEMS = 10
+                self._run_resumed()
                 while not _RESTART["requested"]:
                     try:
                         self._item = monitor_bus.get_blocking()
@@ -4338,6 +4401,8 @@ class _Session:
     def _blocking_loop(self):
         """The blocking prompt loop (no TUI, or live input off)."""
         self._update_said = ""
+        if not self._skip_blocking:
+            self._run_resumed()
         while not self._skip_blocking and not _RESTART["requested"]:
             # Monitor idle-wake pre-check (TUI only): if a monitor queued output
             # while we were between prompts, inject and run it before blocking on
@@ -4447,9 +4512,17 @@ class _Session:
             if self._async_summarizer:
                 self._async_summarizer.harvest(self.summary_state)
             _answer_cut_calls(self.conversation_history)
+            _work = _live_background_work()
+            if _work:
+                _add_user_turn(self.conversation_history, _stopped_work_note(_work))
             if monitor_bus.has_pending():       # typed or reported just before: it comes along
-                _drain_monitor_injections(self.conversation_history)
-            _save_checkpoint(self.conversation_history, self.summary_state, _CKPT_TURN["turn"], self.initial_files)
+                if _drain_monitor_injections(self.conversation_history) and _RESTART["by"] == "command":
+                    _RESTART["cut"] = True      # and is answered
+            _RESTART["monitors"] = monitor_bus.specs()
+            if _save_checkpoint(self.conversation_history, self.summary_state, _CKPT_TURN["turn"],
+                                self.initial_files) is False:
+                _emit("on_error", "The checkpoint could not be written (see the log): the session resumes "
+                                  "from the last one, which may miss the newest turn.")
             _emit("on_notice", "info",
                   f"Restarting with -c ({_RESTART['by']}{': ' + _RESTART['reason'] if _RESTART['reason'] else ''})")
             self.log.info("RESTART: by %s (%s); checkpoint at turn %d, %d messages",
@@ -5577,6 +5650,8 @@ class _Run:
                     if r is _NEXT:
                         break
                     if r is not None:
+                        if r == "cancelled" and _RESTART["requested"] and _RESTART["by"] == "command":
+                            _RESTART["cut"] = True      # the resumed session goes on with this turn
                         return r
         finally:
             _act.idle()     # an exception out of a tool must not leave "bash running" behind

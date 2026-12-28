@@ -781,6 +781,31 @@ class _Bus:
                 armed.append(label)
         return armed
 
+    def specs(self):
+        """How each running monitor was armed, for a restart to arm it again."""
+        with self._lock:
+            out = []
+            for m in self._monitors.values():
+                src = self._sources.get(m.label)
+                out.append({"label": m.label, "command": m.command, "path": m.path, "interval": m.interval,
+                            "cmd_timeout": m.cmd_timeout, "prefix": m.prefix, "dedup": m.dedup, "stream": m.stream,
+                            **{k: getattr(src, k, "") or "" for k in ("brief", "bypass", "quiet")}})
+            return out
+
+    def rearm(self, specs):
+        """Arm what `specs` gave before the restart and is not back yet. Returns the labels."""
+        armed = []
+        for sp in specs if isinstance(specs, list) else []:
+            if not isinstance(sp, dict) or sp.get("label") in self._monitors:
+                continue
+            how = {k: v for k, v in sp.items() if k not in ("label", "command")}
+            try:
+                if self.arm(sp.get("label"), sp.get("command"), **how).get("ok"):
+                    armed.append(sp["label"])
+            except TypeError:       # a spec another version wrote
+                continue
+        return armed
+
     def disarm(self, label):
         label = str(label or "").strip()
         with self._lock:
@@ -971,6 +996,14 @@ def disarm(label):
 
 def restore_persisted():
     return _BUS.restore_persisted()
+
+
+def specs():
+    return _BUS.specs()
+
+
+def rearm(saved):
+    return _BUS.rearm(saved)
 
 
 def list_active():
