@@ -44,7 +44,7 @@ def test_the_head_holds_and_then_moves_a_chunk():
         heads.append(head)
         h.append({"role": "assistant", "content": f"a{i}", "n": 500})
     moves = sum(a != b for a, b in zip(heads, heads[1:]))
-    assert heads == sorted(heads) and 5 <= moves <= 13
+    assert heads == sorted(heads) and 4 <= moves <= 9
 
 
 def test_a_large_result_does_not_empty_the_window():
@@ -60,12 +60,32 @@ def test_after_an_overflow_the_window_does_not_grow_back():
     assert cut == 10 and build(h, state)[1] == 10
 
 
-def test_the_margin_shrinks_once_the_server_has_counted(monkeypatch):
-    assert cw.margin(CTX) == CTX // 4
-    cw.TOKEN_CAL["n"] = cw.MARGIN_KNOWN_AFTER
-    assert cw.margin(CTX) == CTX // 8
+def test_the_window_takes_the_guessed_margins_once_the_server_has_counted(monkeypatch):
+    guessed = (CTX, CTX // 4, CTX // 4)
+    monkeypatch.setattr(agent, "_REPLY", {"url": "http://x", "n_ctx": 32768, "raised": 0, "window": 29491})
+    assert cw.shares(CTX, 16384) == guessed
+    cw.TOKEN_CAL["n"] = cw.KNOWN_AFTER
+    assert cw.shares(CTX, 16384) == (29491, 5898, 1843) and cw.shares(CTX, 2048)[1] == 2048
+    assert cw.context_budget(CTX, 16384) == 29491 - TOOLS - 5898 - 1843
+    # The fullest request still leaves the reply more than its share on the real server.
+    assert cw.reply_limit(16384, 32768, 29491 - 5898) > 5898
+    agent._REPLY["window"] = 0                      # an overflow, or a server that never said
+    assert cw.shares(CTX, 16384) == guessed
+    agent._REPLY["window"] = 29491
     monkeypatch.setattr(agent, "_main_backend", MagicMock(kind="aicommons"))
-    assert cw.margin(CTX) == CTX // 4
+    assert cw.shares(CTX, 16384) == guessed
+
+
+def test_an_overflow_goes_back_to_the_wide_margins(monkeypatch):
+    reply = {"url": "http://x", "n_ctx": 32768, "raised": 0, "window": 29491}
+    monkeypatch.setattr(agent, "_REPLY", reply)
+    resp = MagicMock()
+    resp.iter_lines.return_value = [b"data: [DONE]"]
+    with patch("agent._llm_request", side_effect=[agent.ContextOverflowError("full"), resp]), patch("agent._emit"), \
+         patch("agent._save_checkpoint"), patch("agent._NUDGE_ENABLED", False), \
+         patch("summarize.summary_request", return_value="GOAL: new"):
+        agent.run_agent_single(msgs(10), {"text": "", "up_to": 0}, [], log, max_tokens=16384, ctx_size=CTX)
+    assert reply["window"] == 0
 
 
 def run(monkeypatch, wait_s=None):

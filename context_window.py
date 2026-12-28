@@ -22,7 +22,8 @@ from token_utils import count_tokens_from_message, count_tools_tokens
 
 TRIMMED_LEAD = "\n\n[Earlier conversation trimmed. Continue.]"
 CACHE_EVICT_TO_FRAC = 0.6
-MARGIN_KNOWN_AFTER = 3      # turns the server has counted before `margin` trusts the calibration
+LOCAL_EVICT_TO_FRAC = 0.4   # a local server: reading again costs seconds, a summary more
+KNOWN_AFTER = 3             # turns the server has counted before `shares` trusts the calibration
 MIN_KEPT = 4                # an eviction keeps at least this many messages when they fit at all
 ALIGN_BAND = (0.75, 1.25)   # an aligned window may be this much smaller or larger than a greedy one
 MAX_CONTEXT_MESSAGES = 30          # context.max_context_messages; set by configure
@@ -39,6 +40,8 @@ DEPS = {
     # A local llama.cpp server: no billing and no cache lifetime, but it re-reads everything
     # after the first changed byte, so the window's head holds there too and moves in chunks.
     "local_prefix": lambda: False,
+    # The tokens such a server may be sent in one request, reply included; 0 = not known.
+    "local_window": lambda: 0,
     "summary_ahead_frac": lambda: 0.0,
     "collapse_frac": lambda: 0.0,
     "cache_alive_s": lambda: None,
@@ -132,17 +135,21 @@ def context_budget(ctx_size, max_tokens):
     global TOOLS_TOKENS
     if TOOLS_TOKENS is None:
         TOOLS_TOKENS = estimate_tools_tokens()
-    reserved_output = min(max_tokens, ctx_size // 4)
-    budget = ctx_size - TOOLS_TOKENS - reserved_output - margin(ctx_size)
-    return calibrated_budget(budget)
+    total, reserve, spare = shares(ctx_size, max_tokens)
+    return calibrated_budget(total - TOOLS_TOKENS - reserve - spare)
 
 
-def margin(ctx_size):
-    """What the window leaves free for what the estimator does not see. A local server's real
-    counts are in the calibration after a few turns, template included, and ``ctx_size`` is
-    already 85% of what it has: an eighth is enough there from then on."""
-    known = DEPS["local_prefix"]() and TOKEN_CAL["n"] >= MARGIN_KNOWN_AFTER
-    return max(512, ctx_size // (8 if known else 4))
+def shares(ctx_size, max_tokens):
+    """(tokens to divide, kept for the reply, kept for what the estimator does not see).
+
+    A local server's real counts, template included, are in the calibration after a few turns.
+    From then on the window takes what guesses had to leave: on a 32k server prompts ended at
+    19k while replies ran to 1k, and a file or two filled the rest (a summary every 2.3 turns).
+    The reply still gets a fifth at least, and ``reply_limit`` gives it whatever is free."""
+    total = DEPS["local_window"]() if DEPS["local_prefix"]() and TOKEN_CAL["n"] >= KNOWN_AFTER else 0
+    if total > 0:
+        return total, min(max_tokens, total // 5), max(512, total // 16)
+    return ctx_size, min(max_tokens, ctx_size // 4), max(512, ctx_size // 4)
 
 
 # ── The reply limit ───────────────────────────────────────────────────────────
@@ -194,9 +201,10 @@ def small_window_warning(ctx_size, max_tokens):
     budget = context_budget(ctx_size, max_tokens)
     if budget >= SMALL_WINDOW_TOKENS:
         return None
+    _, reserve, spare = shares(ctx_size, max_tokens)
     return (f"small context: only ~{max(0, budget)} of {ctx_size} tokens are left for the conversation "
-            f"(tools ~{TOOLS_TOKENS}, reply reserve {min(max_tokens, ctx_size // 4)}, margin "
-            f"{margin(ctx_size)}); older messages will leave it quickly. Start the server with a "
+            f"(tools ~{TOOLS_TOKENS}, reply reserve {reserve}, margin "
+            f"{spare}); older messages will leave it quickly. Start the server with a "
             f"larger context, or lower context.max_tokens.")
 
 
@@ -434,7 +442,7 @@ def build_context(conversation_history, summary_state, initial_files, ctx_size, 
     if not selected:
         # Greedy fill from the newest message back. On a caching backend, fill only
         # to a fraction of the limits, so the new head then holds for many turns.
-        frac = fill_frac or (CACHE_EVICT_TO_FRAC if chunked else 1.0)
+        frac = fill_frac or ((LOCAL_EVICT_TO_FRAC if local else CACHE_EVICT_TO_FRAC) if chunked else 1.0)
         fill_budget = int(budget * frac) if frac < 1.0 else budget
         fill_max = max(2, int(effective_max * frac)) if frac < 1.0 else effective_max
         aligned = None

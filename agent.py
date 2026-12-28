@@ -1966,7 +1966,7 @@ def _recall_on_entry(conversation_history, log):
 
 # What this session learned about reply sizes, for the main server at "url": its real context
 # (n_ctx) and a limit raised by a cut-off reply, kept so the next long one is not cut too.
-_REPLY = {"url": None, "n_ctx": 0, "raised": 0}
+_REPLY = {"url": None, "n_ctx": 0, "raised": 0, "window": 0}
 _STREAM_WALL_S = 600     # wall-clock cap of one streamed reply
 
 
@@ -1976,7 +1976,7 @@ def _reply_facts():
     if getattr(_main_backend, "kind", None) != "llamacpp":
         return 0, 0
     if _REPLY["url"] != getattr(_main_backend, "base_url", None):
-        _REPLY.update(url=getattr(_main_backend, "base_url", None), n_ctx=0, raised=0)
+        _REPLY.update(url=getattr(_main_backend, "base_url", None), n_ctx=0, raised=0, window=0)
     return _REPLY["n_ctx"], _REPLY["raised"]
 
 
@@ -2900,7 +2900,8 @@ def _last_request_at():
 if _FIRST_LOAD:
     _cw.configure(max_context_messages=_config["context"]["max_context_messages"], tool_list=tools,
                   footnote=_build_context_footnote, condense_summary=_summ.condense_summary,
-                  prompt_caching=_prompt_caching_backend, local_prefix=_local_prefix_backend, summary_ahead_frac=_summ.summary_ahead_frac,
+                  prompt_caching=_prompt_caching_backend, local_prefix=_local_prefix_backend,
+                  local_window=lambda: _REPLY.get("window", 0) if _reply_facts()[0] else 0, summary_ahead_frac=_summ.summary_ahead_frac,
                   lead_extra=lambda: _lead_extra(),
                   collapse_frac=_cache_collapse_frac, cache_alive_s=_cache_alive_s,
                   last_request_at=_last_request_at)
@@ -3599,6 +3600,7 @@ class _Session:
         elif detected:
             _reply_facts()
             _REPLY["n_ctx"] = int(detected)
+            _REPLY["window"] = min(int(detected * 0.95), _CTX_HARD_CAP, _CTX_CONFIG_CAP)
             self.ctx_size = min(int(detected * 0.85), _CTX_HARD_CAP, _CTX_CONFIG_CAP)
             _config["context"]["ctx_size"] = self.ctx_size
             self.log.info("Auto-detected main model n_ctx=%d, using ctx_size=%d (85%% / cap %dk / config cap %d)",
@@ -6039,6 +6041,9 @@ class _Run:
                     self.log.info("Response status: %d", self.response.status_code)
                 break  # success — exit the reduction loop
             except ContextOverflowError:
+                if _REPLY.get("window"):
+                    self.log.info("context overflow: back to the wide margins for this session")
+                    _REPLY["window"] = 0
                 if _ctx_attempt >= _CTX_REDUCE_MAX:
                     self.log.error("Context overflow: still failing after %d reductions", _CTX_REDUCE_MAX)
                     _emit("on_error", "Error: context overflow — could not fit in server context window")
