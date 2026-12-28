@@ -489,3 +489,14 @@ def _fresh_reply_facts(monkeypatch):
     """What one test's session learned about the server's context is not the next one's."""
     import agent as _agent
     monkeypatch.setattr(_agent, "_REPLY", {"url": None, "n_ctx": 0, "raised": 0})
+
+
+@pytest.fixture(autouse=True)
+def _search_results_unlimited(request, monkeypatch):
+    """The search tool's own tests see its plain output, also when an earlier test loaded
+    agent.py, which tells the tool how much fits (tests/test_search_files_fit.py)."""
+    name = request.node.path.name
+    if name.startswith("test_search_files") and name != "test_search_files_fit.py":
+        import tools
+        monkeypatch.delitem(tools.RUNTIME, "result_max_chars", raising=False)
+    yield

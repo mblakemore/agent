@@ -4,6 +4,7 @@ import fnmatch as _fnmatch
 import math
 import os
 import re
+import time
 from pathlib import Path
 from collections import deque
 
@@ -12,6 +13,11 @@ _MAX_CONTEXT = 20
 # Individual match/context lines are truncated to this length to prevent minified
 # files or generated blobs from flooding the context window (#975).
 _MAX_LINE_LEN = 1000
+# A result over the harness's limit (tools.RUNTIME["result_max_chars"]) would go to a file and leave
+# the model a 400-character preview, so it is made to fit here instead: see _fit.
+_FIT_LINE_LEN = 300
+_COUNT_ON_S = 2.0           # after _MAX_RESULTS, how long to go on only counting
+_LIST_FILES = 15            # files named among those with matches left out
 
 # Directories/patterns excluded by default to avoid noise from CICD
 # session artifacts and dependency caches.  Callers can pass
@@ -64,6 +70,102 @@ def _is_binary(file_path: Path) -> bool:
         return False
 
 
+def _clip(text, regex):
+    """At most _FIT_LINE_LEN characters of a line, around its match."""
+    if len(text) <= _FIT_LINE_LEN:
+        return text
+    m = regex.search(text)
+    start = max(0, min(m.start() - 80, len(text) - _FIT_LINE_LEN)) if m else 0
+    return ("…" if start else "") + text[start:start + _FIT_LINE_LEN] + "…"
+
+
+def _count_rest(f, regex, until):
+    """Matches in what is left of an open file, or in what was read by ``until``."""
+    n = 0
+    for line in f:
+        n += bool(regex.search(line.rstrip()))
+        if time.monotonic() > until:
+            break
+    return n
+
+
+def _limit():
+    import tools as registry
+    try:
+        return int(registry.RUNTIME["result_max_chars"]())
+    except Exception:  # noqa: BLE001 - outside the harness there is no limit
+        return 0
+
+
+def _fit(header, groups, counts, regex, sep):
+    """The search result, within the harness's limit. ``groups``: runs of (path, line number,
+    ":" for a match or "-" for context, text); ``counts``: every match per file, shown or not.
+
+    A result that fits is grep's own format. One that does not gives up, in this order, the
+    path on every line, the context lines, and matches: each file keeps its first ones, and
+    what is left out is counted per file."""
+    limit = _limit()
+    shown = {}
+    for group in groups:
+        for path, _num, mark, _text in group:
+            shown[path] = shown.get(path, 0) + (mark == ":")
+    total = sum(counts.values())
+
+    def tail(now, context_gone=False):
+        left = sorted(((n - now.get(p, 0), p) for p, n in counts.items() if n > now.get(p, 0)),
+                      key=lambda x: (-x[0], x[1]))
+        if not left and not context_gone:
+            return ""
+        note = f"\n\n[Showing {sum(now.values())} of {total} matches"
+        if context_gone:
+            note += "; context lines left out to fit"
+        if left:
+            note += ". Not shown: " + ", ".join(f"{p} ({n} of its {counts[p]})" for n, p in left[:_LIST_FILES])
+            if len(left) > _LIST_FILES:
+                note += f", and {sum(n for n, _ in left[_LIST_FILES:])} in {len(left) - _LIST_FILES} more files"
+        return note + ". Search one of these files or folders with path=, or use a narrower pattern.]"
+
+    full = header + sep.join("\n".join(f"{p}:{n}{m} {t}" for p, n, m, t in g) for g in groups) + tail(shown)
+    if not limit or len(full) <= limit:
+        return full
+
+    def by_file(rows_of):
+        return header + "\n\n".join(p + "\n" + rows for p, rows in rows_of.items() if rows)
+
+    runs = {}
+    for group in groups:
+        runs.setdefault(group[0][0], []).append("\n".join(f"{n}{m} {t}" for _p, n, m, t in group))
+    out = by_file({p: "\n--\n".join(r) for p, r in runs.items()}) + tail(shown)
+    if len(out) <= limit:
+        return out
+
+    matches = {}
+    for group in groups:
+        for path, num, mark, text in group:
+            if mark == ":":
+                matches.setdefault(path, []).append(f"{num}: {_clip(text, regex)}")
+    had_context = any(m == "-" for g in groups for _p, _n, m, _t in g)
+    out = by_file({p: "\n".join(r) for p, r in matches.items()}) + tail(shown, had_context)
+    if len(out) <= limit:
+        return out
+
+    # One more match of each file in turn, while it fits next to the longest note there can be.
+    now = dict.fromkeys(matches, 0)
+    room = limit - len(header) - len(tail({}, had_context)) - 40
+    depth, fits = 0, True
+    while fits and any(len(r) > depth for r in matches.values()):
+        for path, rows in matches.items():
+            if len(rows) > depth:
+                cost = len(rows[depth]) + 1 + (0 if depth else len(path) + 2)
+                if cost > room:
+                    fits = False
+                    break
+                room -= cost
+                now[path] += 1
+        depth += 1
+    return by_file({p: "\n".join(r[:now[p]]) for p, r in matches.items()}) + tail(now, had_context)
+
+
 def _search_single_file(file_path, base_dir, regex, context, count_only):
     """Search a single file and return formatted results."""
     from collections import deque
@@ -76,6 +178,7 @@ def _search_single_file(file_path, base_dir, regex, context, count_only):
     read_error = None
     match_lines = []
     context_groups = []
+    counts = {}
 
     context_capped = False
     if context < 0:
@@ -103,7 +206,7 @@ def _search_single_file(file_path, base_dir, regex, context, count_only):
                             text_line = text_line[:_MAX_LINE_LEN] + f"…[{len(text_line)} chars]"
                         files_matched = 1
                         total_matches += 1
-                        match_lines.append(f"{abs_path}:{line_num}: {text_line}")
+                        match_lines.append((abs_path, line_num, ":", text_line))
                         if len(match_lines) >= _MAX_RESULTS:
                             truncated = True
                             break
@@ -121,8 +224,8 @@ def _search_single_file(file_path, base_dir, regex, context, count_only):
                         total_matches += 1
                         if not current_group:
                             for b_num, b_text in buffer:
-                                current_group.append(f"{abs_path}:{b_num}- {b_text}")
-                        current_group.append(f"{abs_path}:{line_num}: {text_line}")
+                                current_group.append((abs_path, b_num, "-", b_text))
+                        current_group.append((abs_path, line_num, ":", text_line))
                         lines_to_emit = context
                         if total_matches >= _MAX_RESULTS:
                             truncated = True
@@ -130,7 +233,7 @@ def _search_single_file(file_path, base_dir, regex, context, count_only):
                     else:
                         if current_group:
                             if lines_to_emit > 0:
-                                current_group.append(f"{abs_path}:{line_num}- {text_line}")
+                                current_group.append((abs_path, line_num, "-", text_line))
                                 lines_to_emit -= 1
                             else:
                                 context_groups.append(current_group)
@@ -138,6 +241,9 @@ def _search_single_file(file_path, base_dir, regex, context, count_only):
                         buffer.append((line_num, text_line))
                 if current_group:
                     context_groups.append(current_group)
+            counts[abs_path] = total_matches
+            if truncated:
+                counts[abs_path] += _count_rest(f, regex, time.monotonic() + _COUNT_ON_S)
     except PermissionError as e:
         read_error = f"Warning: could not read '{file_path}': {e}"
     except Exception as e:
@@ -166,9 +272,9 @@ def _search_single_file(file_path, base_dir, regex, context, count_only):
         return header + "No matches found."
 
     if context == 0:
-        return header + "\n".join(match_lines)
+        return _fit(header, [[m] for m in match_lines], counts, regex, "\n")
 
-    return header + "\n--\n".join("\n".join(g) for g in context_groups)
+    return _fit(header, context_groups, counts, regex, "\n--\n")
 
 
 def fn(
@@ -368,8 +474,10 @@ def fn(
         context = _MAX_CONTEXT
         context_capped = True
 
-    match_lines: list[str] = []
-    context_groups: list[list[str]] = []
+    match_lines: list[tuple] = []
+    context_groups: list[list[tuple]] = []
+    counts: dict[str, int] = {}
+    count_until = 0.0
     total_matches = 0
     files_searched = 0
     files_matched = 0
@@ -385,7 +493,7 @@ def fn(
             permission_errors += 1
 
     for root, dirs, files in os.walk(resolved, onerror=handle_error):
-        if truncated:
+        if truncated and time.monotonic() > count_until:
             break
         # Filter directories to skip hidden ones (mimicking rglob behavior).
         # .git/ is always excluded; other dotdirs are skipped unless include_hidden=True.
@@ -417,7 +525,7 @@ def fn(
 
             file_path = Path(root) / file_name
 
-            if truncated:
+            if truncated and time.monotonic() > count_until:
                 break
 
             # Skip binary files silently — returning raw binary content would
@@ -441,6 +549,14 @@ def fn(
                             total_matches += file_hits
                         continue
 
+                    if truncated:       # the result is full: only count, for the note at its end
+                        hits = _count_rest(f, regex, count_until)
+                        if hits:
+                            files_matched += 1
+                            counts[abs_path] = hits
+                        continue
+
+                    before = total_matches
                     if context == 0:
                         for line_num, line in enumerate(f, 1):
                             text_line = line.rstrip()
@@ -449,7 +565,7 @@ def fn(
                                     text_line = text_line[:_MAX_LINE_LEN] + f"…[{len(text_line)} chars]"
                                 file_has_match = True
                                 total_matches += 1
-                                match_lines.append(f"{abs_path}:{line_num}: {text_line}")
+                                match_lines.append((abs_path, line_num, ":", text_line))
                                 if len(match_lines) >= _MAX_RESULTS:
                                     truncated = True
                                     break
@@ -471,8 +587,8 @@ def fn(
                                 total_matches += 1
                                 if not current_group:
                                     for b_num, b_text in buffer:
-                                        current_group.append(f"{abs_path}:{b_num}- {b_text}")
-                                current_group.append(f"{abs_path}:{line_num}: {text_line}")
+                                        current_group.append((abs_path, b_num, "-", b_text))
+                                current_group.append((abs_path, line_num, ":", text_line))
                                 lines_to_emit = context
                                 if total_matches >= _MAX_RESULTS:
                                     truncated = True
@@ -480,7 +596,7 @@ def fn(
                             else:
                                 if current_group:
                                     if lines_to_emit > 0:
-                                        current_group.append(f"{abs_path}:{line_num}- {text_line}")
+                                        current_group.append((abs_path, line_num, "-", text_line))
                                         lines_to_emit -= 1
                                     else:
                                         context_groups.append(current_group)
@@ -496,6 +612,11 @@ def fn(
                     if not count_only:
                         if len(match_lines) >= _MAX_RESULTS or len(context_groups) >= _MAX_RESULTS:
                             truncated = True
+                    if total_matches > before:
+                        counts[abs_path] = total_matches - before
+                    if truncated:
+                        count_until = time.monotonic() + _COUNT_ON_S
+                        counts[abs_path] = counts.get(abs_path, 0) + _count_rest(f, regex, count_until)
 
             except Exception:
                 continue
@@ -536,9 +657,9 @@ def fn(
         return header + "No matches found."
 
     if context == 0:
-        return header + "\n".join(match_lines)
+        return _fit(header, [[m] for m in match_lines], counts, regex, "\n")
 
-    return header + "\n--\n".join("\n".join(g) for g in context_groups)
+    return _fit(header, context_groups, counts, regex, "\n--\n")
 
 
 # Public alias used by some callers (e.g. issue #567 reproduction case).
@@ -558,8 +679,8 @@ definition = {
             "needing a follow-up file read. Use this to find patterns in "
             "code, search memory files, review past cycle logs, or locate "
             "specific content across the project. Prefer this over reading "
-            "whole files when you only need to know how many matches exist, not where they are. "
-            "Pass count_only=true when you only need to look at a handful of matches. "
+            "whole files when you only need to look at a handful of matches. "
+            "A search with many matches shows part of them and counts the rest per file. "
             "Pass count_only=true when you only need a match count (e.g. "
             "how many TODOs, test methods, or call sites) — returns just the "
             "summary line without match content. "

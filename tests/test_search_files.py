@@ -484,7 +484,9 @@ class TestSearchFilesEdgeCases(unittest.TestCase):
             self.assertIn("(truncated)", result)
             # Verify we only got 100 results in the body
             body = _body(result)
-            self.assertEqual(len(body.split("\n")), 100)
+            hits, _, note = body.partition("\n\n")
+            self.assertEqual(len(hits.split("\n")), 100)
+            self.assertIn("Showing 100 of 110 matches", note)
 
 
 class TestDefaultExcludes(unittest.TestCase):

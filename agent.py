@@ -1405,6 +1405,7 @@ def _runtime_set_effort(role, effort):
 
 _registry.RUNTIME.update({
     "get_model": _runtime_get_model, "set_model": _runtime_set_model, "models": _switchable_models,
+    "result_max_chars": lambda: _search_result_cap(),
     "get_effort": _runtime_get_effort, "set_effort": _runtime_set_effort,
 })
 
@@ -2854,6 +2855,16 @@ def _tool_result_spill_cap():
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return _MAX_TOOL_RESULT_CHARS
     return max(0, int(v))
+
+
+def _search_result_cap():
+    """The characters a search may return: what would not be spilled, and on a local server's
+    small window a fifth of it at most (about 3.5 characters a token)."""
+    cap = _tool_result_spill_cap() or _MAX_TOOL_RESULT_CHARS
+    if _local_prefix_backend():
+        ctx = _config["context"]
+        cap = min(cap, max(4000, int(_cw.context_budget(ctx["ctx_size"], ctx["max_tokens"]) * 0.7)))
+    return min(cap, _MAX_TOOL_RESULT_CHARS)
 
 
 # ── Context window (context_window.py) ────────────────────────────────────────
