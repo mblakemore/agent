@@ -106,6 +106,7 @@ _DEFAULT_RETRY_CFG = {
 }
 
 _LLM_REQUEST_TIMEOUT = 300  # 5 minutes per request
+_RESTART_WAIT_S = 60        # a crashed llama-server under a restart script is back in about 20 s
 
 
 def _calc_retry_delay(attempt: int, cfg: dict) -> float:
@@ -527,6 +528,7 @@ class LlamacppBackend:
         self.model = cfg.get("model", "")
         self._retry_cfg = cfg.get("retry", _DEFAULT_RETRY_CFG)
         self.enabled = cfg.get("enabled", True)
+        self._answered = False      # it has answered a summary: gone now means restarting
         self.max_wait_on_save = cfg.get("max_wait_on_save", 10)
         # OpenAI-compatible endpoints (OpenAI, OpenRouter, Together, …) require
         # a bearer token. Config takes precedence; OPENAI_API_KEY is the
@@ -807,7 +809,7 @@ class LlamacppBackend:
                         "LLM request failed (attempt %d/%d): %s — retrying in %ds",
                         attempt + 1,
                         _cap + 1,
-                        e,
+                        "connection refused" if _is_conn_refused(e) else e,
                         delay,
                     )
                     time.sleep(delay)
@@ -925,7 +927,7 @@ class LlamacppBackend:
                         "LLM request failed (attempt %d/%d): %s — retrying in %ds",
                         attempt + 1,
                         _cap + 1,
-                        e,
+                        "connection refused" if _is_conn_refused(e) else e,
                         delay,
                     )
                     time.sleep(delay)
@@ -939,6 +941,16 @@ class LlamacppBackend:
                 0,
                 ok,
             )
+
+    def _back_before(self, until, cancel_check=None):
+        """Wait for a server that went away; True once it is healthy again."""
+        while time.monotonic() < until:
+            if cancel_check:
+                cancel_check()
+            time.sleep(1.0)
+            if self._probe_health()[0]:
+                return True
+        return False
 
     # ── Summary-path: single-shot completion ──
 
@@ -974,13 +986,30 @@ class LlamacppBackend:
         t0 = time.monotonic()
         ok = False
         try:
-            response = requests.post(
-                f"{self.base_url}/v1/chat/completions",
-                json=request_body,
-                headers=self._auth_headers(),
-                timeout=timeout,
-            )
+            # A short budget (the gate, a judge) is not worth waiting in: those callers have
+            # their own answer to a failure.
+            wait = self._answered and (timeout or 0) >= _RESTART_WAIT_S
+            until = None
+            while True:
+                try:
+                    response = requests.post(
+                        f"{self.base_url}/v1/chat/completions",
+                        json=request_body,
+                        headers=self._auth_headers(),
+                        timeout=timeout,
+                    )
+                    break
+                except (requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError) as e:
+                    if not wait or isinstance(e, requests.exceptions.Timeout):
+                        raise
+                    if until is None:
+                        until = time.monotonic() + _RESTART_WAIT_S
+                        log.warning("Model server at %s went away during a summary; waiting up to %d s for it",
+                                    self.base_url, _RESTART_WAIT_S)
+                    if not self._back_before(until, cancel_check):
+                        raise
             response.raise_for_status()
+            self._answered = True
             choice = response.json()["choices"][0]
             text = choice["message"]["content"].strip()
             ok = True

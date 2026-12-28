@@ -131,13 +131,14 @@ def test_streaming_cancelled(mock_config, mock_llm, mock_emit):
 @patch('agent._emit')
 @patch('agent._llm_request')
 @patch('agent._config')
-def test_streaming_request_exception(mock_config, mock_llm, mock_emit):
+def test_streaming_request_exception(mock_config, mock_llm, mock_emit, monkeypatch):
     mock_config.get.side_effect = lambda k, d=None: d  # .get() returns defaults like the real config (a bare MagicMock made the text cap int(MagicMock)==1)
     mock_config.__getitem__.side_effect = lambda k: {
         "llm": {"model": "test-model"},
         "generation": {"temperature": 0.7, "top_p": 0.9, "top_k": 40, "presence_penalty": 0.0},
         "context": {"max_tokens": 4096, "ctx_size": 32768}
     }.get(k)
+    monkeypatch.setattr("agent._calculate_retry_delay", lambda n: 0)     # the turn is sent again, six times
     mock_llm.return_value = create_mock_response(side_effect=requests.exceptions.RequestException("Connection lost"))
     conversation_history = [{"role": "user", "content": "Hello"}]
     summary_state = {"text": "", "up_to": 0}

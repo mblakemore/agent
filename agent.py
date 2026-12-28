@@ -1597,6 +1597,10 @@ _registry.GATES["end_cycle"] = _end_cycle_gate
 
 # ── Retry logic ────────────────────────────────────────────────────────
 
+_SERVERS_SEEN = set()      # main servers that answered in this process: one of these that is gone is restarting
+_SERVER_LOST_MAX = 6       # times in a row a turn is sent again: about 3.5 minutes without the server
+
+
 def _calculate_retry_delay(attempt):
     """Calculate retry delay with exponential backoff and jitter."""
     delay = _LLM_BASE_DELAY * (_LLM_BACKOFF_MULTIPLIER ** attempt)
@@ -1611,7 +1615,7 @@ def _calculate_retry_delay(attempt):
 # ``ContextOverflowError`` lives in ``llm_backend`` post-refactor. The alias
 # here keeps ``from agent import ContextOverflowError`` working unchanged for
 # existing tests and callers.
-from llm_backend import BedrockBudgetExceeded, ConfigError, ContextOverflowError
+from llm_backend import BackendUnavailableError, BedrockBudgetExceeded, ConfigError, ContextOverflowError
 from anthropic_wire import THINKING_KEY as _THINKING_KEY
 from anthropic_wire import IMAGES_KEY as _IMAGES_KEY
 
@@ -4867,6 +4871,7 @@ class _Run:
         self._grind_t0 = time.monotonic()
         self._reply_retried = False   # the reply being recorded is already the second try
         self._cut_streak = 0          # replies in a row that were cut off with nothing usable
+        self._server_losses = 0   # times in a row the server went away before a reply was complete
         self._stream_errors = 0   # F6 (review finding 3): consecutive streaming exceptions; 3 = backend error exit
         try:
             self._GRIND_ELAPSED_S = float((_config.get("cycle") or {}).get("grind_elapsed_s", 0) or 0)
@@ -6052,6 +6057,7 @@ class _Run:
                 # that case — the backend emits its own latency/ok telemetry.
                 if hasattr(self.response, "status_code"):
                     self.log.info("Response status: %d", self.response.status_code)
+                _SERVERS_SEEN.add(getattr(_main_backend, "base_url", None))
                 break  # success — exit the reduction loop
             except ContextOverflowError:
                 if _REPLY.get("window"):
@@ -6158,6 +6164,9 @@ class _Run:
                     })
                     _gateway_timeout_recovered = True
                     break
+                if (isinstance(e, requests.exceptions.ConnectionError) and not isinstance(e, BackendUnavailableError)
+                        and getattr(_main_backend, "base_url", None) in _SERVERS_SEEN):
+                    return self._server_lost(e)     # a failover was tried in _llm_request
                 self.log.error("Request failed after retries: %s", e)
                 telemetry.record_error(kind=type(e).__name__)
                 _dumped = _dump_failed_request(self.conversation_history, e)
@@ -6535,10 +6544,7 @@ class _Run:
             self.renderer.flush()
             self.status.finish()
             _safe_close(self.response)
-            self.log.error("Streaming connection lost: %s", e)
-            telemetry.record_error(kind=type(e).__name__)
-            _emit("on_error", f"Streaming error: {e}")
-            # Treat as empty response — the text-only handler will nudge or stop
+            return self._server_lost(e)
         except Exception as e:
             self.renderer.flush()
             self.status.finish()
@@ -6554,6 +6560,36 @@ class _Run:
                 _note_error_kind("backend")
                 return "error"
 
+    def _server_lost(self, e):
+        """The server went away before the reply was complete (a llama-server that crashed and is
+        started again by its script takes about 20 s). What came of the reply is dropped: half a
+        tool call must not run, and half a text is no answer; it used to end a run as completed.
+        The turn is sent again after a growing pause; _SERVER_LOST_MAX in a row end the run."""
+        self._server_losses += 1
+        n = self._server_losses
+        self.log.info("Model server lost (%d in a row): %s: %s", n, type(e).__name__, e)
+        telemetry.record_error(kind=type(e).__name__)
+        if n > min(_SERVER_LOST_MAX, _LLM_MAX_RETRIES):
+            _emit("on_error", f"The model server was lost {n} times in a row; giving up. The conversation is "
+                              f"kept: say 'continue' once the server is back. Last error: {e}")
+            _note_error_kind("backend")
+            return "error"
+        delay = _calculate_retry_delay(n - 1)
+        telemetry.record_patch_event("server_lost", kind="retry")
+        _emit("on_notice", "warn", f"[Lost the model server; asking again in {delay:.0f} s "
+                                   f"(try {n} of {min(_SERVER_LOST_MAX, _LLM_MAX_RETRIES)})]")
+        try:
+            with cancellable():
+                until = time.monotonic() + delay
+                while time.monotonic() < until:
+                    check_cancelled()
+                    time.sleep(min(0.2, delay))
+        except CancelledError:
+            _emit("on_cancelled", "waiting for the model server")
+            self.log.info("CANCELLED while waiting for the model server")
+            return "cancelled"
+        return _NEXT
+
     def _show_thinking(self):
         """Put the thinking that came since the last call on screen. Never part of the reply."""
         new = "".join(self._turn_reasoning[self._reasoning_shown:])
@@ -6563,6 +6599,7 @@ class _Run:
                 _emit("on_thinking", new)
 
     def _record_response(self):
+        self._server_losses = 0
         self.renderer.flush()
         if not self.content_parts:
             self._show_thinking()

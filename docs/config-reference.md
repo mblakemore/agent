@@ -150,6 +150,8 @@ Each of these has a flag of the same meaning; the flag wins. See [Headless runs]
 
 Exponential-backoff settings for failed LLM requests.
 
+A model server that goes away after it has answered (llama-server out of memory, started again by a script) is waited for: the partial reply is dropped, the turn is sent again after 2, 4, 8, 16, 32 and 60 seconds (these settings), and Esc-Esc ends the wait. After six losses in a row, or `max_retries` if that is lower, the run ends as a backend error (exit code 15) with the conversation kept. A server that never answered is given up on after about 14 seconds.
+
 | Key | Default | Description |
 | --- | --- | --- |
 | `max_retries` | `10` | Maximum retry attempts before the request fails. |
