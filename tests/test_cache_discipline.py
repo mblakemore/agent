@@ -183,7 +183,7 @@ def test_compression_under_pressure_never_breaks_the_window_prefix(caching, monk
 
 
 def test_other_backends_keep_the_sliding_window(monkeypatch):
-    monkeypatch.setattr(agent, "_main_backend", MagicMock(kind="llamacpp"))
+    monkeypatch.setattr(agent, "_main_backend", MagicMock(kind="bedrock"))
     monkeypatch.setattr(context_window, "MAX_CONTEXT_MESSAGES", 30)
     state = {"text": "", "up_to": 0}
     hist = _history(40)

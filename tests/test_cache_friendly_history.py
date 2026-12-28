@@ -120,7 +120,8 @@ class TestWiring:
     @patch("agent._emit")
     @patch("agent._llm_request")
     def test_repeated_tool_results_compress_under_pressure(self, mock_llm, _emit, ctx_cfg):
-        """Control: the pass still fires when the context is genuinely full."""
+        """Control: the pass still fires when the context is genuinely full (a backend whose
+        window slides; where it holds, nothing inside it is ever rewritten)."""
         ctx_cfg["ctx_size"] = 600
         mock_llm.side_effect = [_resp(tool_calls=[_exec(i)]) for i in range(1, 6)] + [_resp(content="final")]
         history = [{"role": "user", "content": "x"}]
@@ -130,7 +131,7 @@ class TestWiring:
             calls["n"] += 1
             return _big(calls["n"])
         with patch("agent._NUDGE_ENABLED", False), patch("summarize.summarize_for_compression", lambda c, n, log: "[compressed: stub]"), \
-             patch.dict("agent.MAP_FN", {"exec_command": tool}):
+             patch("agent._local_prefix_backend", lambda: False), patch.dict("agent.MAP_FN", {"exec_command": tool}):
             _agent.run_agent_single(history, {"text": "", "up_to": 0}, [], MagicMock())
         tools = [m for m in history if m.get("role") == "tool"]
         assert any(m["content"].startswith("[compressed") for m in tools), "the pass fires under pressure"

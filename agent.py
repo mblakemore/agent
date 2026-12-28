@@ -1788,6 +1788,20 @@ def _prompt_caching_backend():
     return getattr(globals().get("_main_backend"), "kind", None) == "aicommons"
 
 
+def _local_prefix_backend():
+    """True on a llama.cpp server: it reuses the longest unchanged beginning of the last request.
+    Measured on a 32k one with a window that slid every turn: 8,000 to 9,000 tokens (4 s) read
+    again on every request, and a summary every 2.6 turns."""
+    return getattr(globals().get("_main_backend"), "kind", None) == "llamacpp"
+
+
+def _summary_shares_server():
+    """The summary model answers from the server the main one uses: a summary in the background
+    holds up the next request there just the same."""
+    urls = [str(getattr(globals().get(b), "base_url", "") or "").rstrip("/") for b in ("_main_backend", "_summary_backend")]
+    return bool(urls[0]) and urls[0] == urls[1]
+
+
 # Local-model reasoning keys that never go back on the wire; they must not change the
 # signature. Stored Anthropic thinking (_THINKING_KEY) DOES go back, every turn, so it
 # is hashed like any content: a turn sent with it once and without it later is a rewrite.
@@ -2854,7 +2868,7 @@ _build_context = _cw.build_context
 
 
 def _caching_message_cap(configured, ctx_size, explicit=False):
-    """The message cap for a prompt-caching backend whose window was detected, or None to keep
+    """The message cap for a backend that holds its window in place, whose window was detected, or None to keep
     the configured one. The default cap (30 messages) is sized for small local windows: on a
     200k-token window it evicted every ~7 turns at 10-20% of the token budget (measured on a
     review run: 118 eviction misses, each re-writing the lead identity files and the window
@@ -2886,7 +2900,7 @@ def _last_request_at():
 if _FIRST_LOAD:
     _cw.configure(max_context_messages=_config["context"]["max_context_messages"], tool_list=tools,
                   footnote=_build_context_footnote, condense_summary=_summ.condense_summary,
-                  prompt_caching=_prompt_caching_backend, summary_ahead_frac=_summ.summary_ahead_frac,
+                  prompt_caching=_prompt_caching_backend, local_prefix=_local_prefix_backend, summary_ahead_frac=_summ.summary_ahead_frac,
                   lead_extra=lambda: _lead_extra(),
                   collapse_frac=_cache_collapse_frac, cache_alive_s=_cache_alive_s,
                   last_request_at=_last_request_at)
@@ -3589,6 +3603,13 @@ class _Session:
             _config["context"]["ctx_size"] = self.ctx_size
             self.log.info("Auto-detected main model n_ctx=%d, using ctx_size=%d (85%% / cap %dk / config cap %d)",
                      detected, self.ctx_size, _CTX_HARD_CAP // 1000, _CTX_CONFIG_CAP)
+            if _local_prefix_backend():
+                _cap = _caching_message_cap(_config["context"].get("max_context_messages"), self.ctx_size,
+                                            explicit=("context", "max_context_messages") in _cfg.USER_SET)
+                if _cap is not None:
+                    _cw.MAX_CONTEXT_MESSAGES = _cap
+                    _config["context"]["max_context_messages"] = _cap
+                    self.log.info("context.max_context_messages=%d (~1 per 480 tokens)", _cap)
 
         # Probe summary health BEFORE on_session_start so the banner can
         # render main + summary indicators together in a single header.
@@ -5758,7 +5779,11 @@ class _Run:
 
             _collapsed_now = self.summary_state.pop("_collapse_summarize", False)
             _evicted_now = self.summary_state.pop("_evict_summarize", False)
-            if _collapsed_now or _evicted_now:
+            # A local server with a summary model of its own lets that one work in the background
+            # (below), unless summary.wait_s says how long to wait.
+            _fold_now = (_prompt_caching_backend() or _summary_shares_server()
+                         or _summ.summary_wait_s() is not None)
+            if (_collapsed_now or _evicted_now) and _fold_now:
                 # The window head moved (collapse or eviction): the summary of what left
                 # goes into this request, ready, waited for or skipped as summary.wait_s
                 # says (_fold_summary_at_head_move). The rebuilt context keeps the new head.
@@ -5796,7 +5821,8 @@ class _Run:
                     and bool(self.summary_state.get("_head_moved"))) or (
                     # A few large messages can empty a small window below the message count:
                     # a quarter of the window gone unsummarized is enough by itself.
-                    not _prompt_caching_backend() and _dropped_share >= 0.25)
+                    not _prompt_caching_backend() and (_dropped_share >= 0.25
+                                                       or (_evicted_now and unsummarized > 0)))
                 _util_threshold_met = (_prompt_caching_backend()
                                        or _ctx_utilization >= _summary_util_threshold)
                 if (
@@ -8049,7 +8075,7 @@ class _Run:
             _msg[_IMAGES_KEY] = _images
         self._result_images = None
         self.conversation_history.append(_msg)
-        if _prompt_caching_backend():
+        if _prompt_caching_backend() or _local_prefix_backend():
             # The sent window (from the cache head) must stay byte-identical:
             # gate on ITS pressure and never rewrite inside it. Below the head
             # nothing is sent again, so head+tail only — no model round trip.
@@ -8061,9 +8087,7 @@ class _Run:
             if any(i >= self._head for i in _rewritten):
                 self.summary_state["_rewrote_window"] = True   # alarm for the cache.miss log
         else:
-            # Only what is sent presses on the window (`_head`: where the last one began). By the
-            # whole stored history, every session past a few dozen turns counted as full, and
-            # each command cost the model the previous one's output (500 of 599 in one session).
+            # Only what is sent presses on the window (`_head`: where the last one began).
             _summ.compress_repeated_tool_results(
                 self.conversation_history, self.func_name, self.log,
                 pressure=_summ.history_pressure(self.conversation_history,

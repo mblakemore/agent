@@ -93,12 +93,13 @@ def test_a_small_summary_is_not_halved_away():
 
 @pytest.mark.parametrize("head, kept", [(180, True), (0, False)])
 def test_a_long_stored_history_does_not_press_on_the_window(monkeypatch, head, kept):
-    """llama.cpp: older results are compressed when the sent window is full, not the session long."""
+    """Older results are compressed when the sent window is full, not when the session is long."""
     import agent
     history = [{"role": "tool", "name": "exec_command", "content": f"{i} " + "word " * 400} for i in range(200)]
     monkeypatch.setitem(S.DEPS, "config", lambda: {"context": {"ctx_size": 32768}})
     monkeypatch.setattr(S, "summarize_for_compression", lambda content, *_a: "[compressed]")
     monkeypatch.setattr(agent, "_prompt_caching_backend", lambda: False)
+    monkeypatch.setattr(agent, "_local_prefix_backend", lambda: False)
     run = agent._Run.__new__(agent._Run)
     run.__dict__.update(tool_id="t", func_name="exec_command", func_args={"command": "ls"}, result_str="new " * 100,
                         conversation_history=history, summary_state={"text": "", "up_to": 0, "_head": head},

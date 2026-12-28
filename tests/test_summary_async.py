@@ -336,7 +336,7 @@ class TestFillWindow:
         monkeypatch.setattr(context_window, "TOKEN_CAL", {"ratio": 1.0, "n": 0, "last_logged": 1.0})
         monkeypatch.setattr(context_window, "TOOLS_TOKENS", 0)
         monkeypatch.setattr(context_window, "MAX_CONTEXT_MESSAGES", 100)
-        monkeypatch.setattr(agent, "_main_backend", MagicMock(kind="llamacpp"))
+        monkeypatch.setattr(agent, "_main_backend", MagicMock(kind="bedrock"))
         sizes = {}
         monkeypatch.setattr(context_window, "estimate_tokens", lambda m: sizes.get(id(m), 10))
         h = _hist(60)

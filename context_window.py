@@ -22,6 +22,8 @@ from token_utils import count_tokens_from_message, count_tools_tokens
 
 TRIMMED_LEAD = "\n\n[Earlier conversation trimmed. Continue.]"
 CACHE_EVICT_TO_FRAC = 0.6
+MARGIN_KNOWN_AFTER = 3      # turns the server has counted before `margin` trusts the calibration
+MIN_KEPT = 4                # an eviction keeps at least this many messages when they fit at all
 ALIGN_BAND = (0.75, 1.25)   # an aligned window may be this much smaller or larger than a greedy one
 MAX_CONTEXT_MESSAGES = 30          # context.max_context_messages; set by configure
 SMALL_WINDOW_TOKENS = 8000         # under this the session starts with a warning
@@ -34,6 +36,9 @@ DEPS = {
         + "Progress summary of work done so far:\n" + summary_text},
     "condense_summary": lambda text, log: text,
     "prompt_caching": lambda: False,
+    # A local llama.cpp server: no billing and no cache lifetime, but it re-reads everything
+    # after the first changed byte, so the window's head holds there too and moves in chunks.
+    "local_prefix": lambda: False,
     "summary_ahead_frac": lambda: 0.0,
     "collapse_frac": lambda: 0.0,
     "cache_alive_s": lambda: None,
@@ -128,8 +133,16 @@ def context_budget(ctx_size, max_tokens):
     if TOOLS_TOKENS is None:
         TOOLS_TOKENS = estimate_tools_tokens()
     reserved_output = min(max_tokens, ctx_size // 4)
-    budget = ctx_size - TOOLS_TOKENS - reserved_output - max(512, ctx_size // 4)
+    budget = ctx_size - TOOLS_TOKENS - reserved_output - margin(ctx_size)
     return calibrated_budget(budget)
+
+
+def margin(ctx_size):
+    """What the window leaves free for what the estimator does not see. A local server's real
+    counts are in the calibration after a few turns, template included, and ``ctx_size`` is
+    already 85% of what it has: an eighth is enough there from then on."""
+    known = DEPS["local_prefix"]() and TOKEN_CAL["n"] >= MARGIN_KNOWN_AFTER
+    return max(512, ctx_size // (8 if known else 4))
 
 
 # ── The reply limit ───────────────────────────────────────────────────────────
@@ -183,7 +196,7 @@ def small_window_warning(ctx_size, max_tokens):
         return None
     return (f"small context: only ~{max(0, budget)} of {ctx_size} tokens are left for the conversation "
             f"(tools ~{TOOLS_TOKENS}, reply reserve {min(max_tokens, ctx_size // 4)}, margin "
-            f"{max(512, ctx_size // 4)}); older messages will leave it quickly. Start the server with a "
+            f"{margin(ctx_size)}); older messages will leave it quickly. Start the server with a "
             f"larger context, or lower context.max_tokens.")
 
 
@@ -389,7 +402,9 @@ def build_context(conversation_history, summary_state, initial_files, ctx_size, 
     used = 0
     selected = []
     oldest_idx = len(conversation_history)
-    head = summary_state.get("_cache_head") if DEPS["prompt_caching"]() and not max_messages_override else None
+    local = DEPS["local_prefix"]()
+    chunked = (DEPS["prompt_caching"]() or local) and not max_messages_override
+    head = summary_state.get("_cache_head") if chunked else None
     fill_frac = None
     if head is not None and 0 <= head < len(conversation_history):
         # P4.2: keep the window's head where it is while everything from it still
@@ -401,7 +416,7 @@ def build_context(conversation_history, summary_state, initial_files, ctx_size, 
         gap_s = (time.time() - last_at) if last_at > 0 else None
         alive_s = DEPS["cache_alive_s"]()
         collapse_frac = DEPS["collapse_frac"]()
-        if collapse_due(gap_s, alive_s, collapse_frac, used + extra, budget):
+        if not local and collapse_due(gap_s, alive_s, collapse_frac, used + extra, budget):
             # The cached prefix outlived its recorded lifetime while the agent was
             # idle, so this request is billed uncached whatever it holds: rebuild it
             # small, behind a summary of what leaves (folded in by the run loop).
@@ -419,7 +434,7 @@ def build_context(conversation_history, summary_state, initial_files, ctx_size, 
     if not selected:
         # Greedy fill from the newest message back. On a caching backend, fill only
         # to a fraction of the limits, so the new head then holds for many turns.
-        frac = fill_frac or (CACHE_EVICT_TO_FRAC if (DEPS["prompt_caching"]() and not max_messages_override) else 1.0)
+        frac = fill_frac or (CACHE_EVICT_TO_FRAC if chunked else 1.0)
         fill_budget = int(budget * frac) if frac < 1.0 else budget
         fill_max = max(2, int(effective_max * frac)) if frac < 1.0 else effective_max
         aligned = None
@@ -437,8 +452,12 @@ def build_context(conversation_history, summary_state, initial_files, ctx_size, 
                      head, aligned, len(conversation_history) - aligned, used)
             telemetry.record_patch_event("summary_align", kind="fired")
         else:
-            oldest_idx, used = fill_window(conversation_history, fill_budget, fill_max,
-                                            context_tokens if context_msg else 0)
+            lead = context_tokens if context_msg else 0
+            oldest_idx, used = fill_window(conversation_history, fill_budget, fill_max, lead)
+            if local and frac < 1.0 and len(conversation_history) - oldest_idx < MIN_KEPT:
+                # One large result fills a small window's share: keep what the whole budget holds
+                # of the newest few, or the model would not see what it just asked for.
+                oldest_idx, used = fill_window(conversation_history, budget, MIN_KEPT, lead)
         selected = list(conversation_history[oldest_idx:])
         if frac < 1.0:
             if summary_state.get("_cache_head") not in (None, oldest_idx):
@@ -452,6 +471,8 @@ def build_context(conversation_history, summary_state, initial_files, ctx_size, 
                 # uncached tokens, in 40 minutes of tool-heavy work).
                 summary_state["_evict_summarize"] = True
             summary_state["_cache_head"] = oldest_idx
+        elif local and max_messages_override:
+            summary_state["_cache_head"] = oldest_idx     # the wider window did not fit the server
 
     window_used = used
     if oldest_idx > 0 and context_msg:
