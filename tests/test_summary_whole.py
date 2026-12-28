@@ -27,7 +27,7 @@ def test_the_next_step_comes_before_the_long_list():
     assert p.index("GOAL:") < p.index("NEXT:") < p.index("STATE:") < p.index("DONE:") and "NEWEST FIRST" in p
 
 
-@pytest.mark.parametrize("chars, tokens, timeout", [(3000, 1500, 175), (8000, 4000, 468), (1000, 1024, 120)])
+@pytest.mark.parametrize("chars, tokens, timeout", [(3000, 3000, 351), (8000, 8000, 937), (1000, 1024, 120)])
 def test_the_reply_limit_follows_the_budget(llama, monkeypatch, chars, tokens, timeout):
     monkeypatch.setattr(S, "SUMMARY_MAX_CHARS", chars)
     with patch("llm_backend.requests.post", server("GOAL: x")) as post:
@@ -50,6 +50,28 @@ def test_a_cut_reply_ends_at_a_line_and_says_so(llama):
 def test_a_cut_condense_says_so_too(llama):
     with patch("llm_backend.requests.post", server("GOAL: x\nNEXT: y\n- mo", "length")):
         assert S.condense_summary("a" * 4000, quiet=True) == "GOAL: x\nNEXT: y\n[...truncated]"
+
+
+@pytest.mark.parametrize("style", ["{}:", "**{}:**", "## {}"])
+def test_too_long_loses_the_oldest_work_and_asks_no_model(monkeypatch, style):
+    monkeypatch.setattr(S, "SUMMARY_MAX_CHARS", 3000)
+    monkeypatch.setattr(S, "summary_request", MagicMock(side_effect=AssertionError("asked")))
+    h = style.format
+    done = [f"- step {i} edited `src/module_{i}.py`" for i in range(200, 0, -1)]
+    text = "\n".join([h("GOAL"), "root it", h("NEXT"), "flash it", h("STATE"), "ready", h("DONE"), *done,
+                      h("FAILED"), "- adb over usb"])
+    out = S.condense_summary(text)
+    assert 2900 < len(out) <= 3000
+    assert out.startswith(text[:200]) and out.endswith(f"\n{S._OLDER}\n{h('FAILED')}\n- adb over usb")
+    assert "step 200 " in out and "step 1 " not in out
+    again = S.condense_summary(out.replace(h("DONE"), h("DONE") + "\n- newer" + " x" * 100))
+    assert again.count(S._OLDER) == 1 and "- newer" in again and len(again) <= 3000
+
+
+def test_another_shape_is_left_to_the_model():
+    assert S.fit_summary("a" * 4000, 3000) is None
+    assert S.fit_summary("DONE:\n" + "- x\n" * 1000 + "NEXT: y", 3000) is None
+    assert S.fit_summary("NEXT: " + "y" * 4000 + "\nDONE:\n- x", 3000) is None
 
 
 def test_an_empty_reply_keeps_the_last_summary(llama, monkeypatch):

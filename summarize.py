@@ -197,12 +197,38 @@ def _whole_lines(text, limit=None):
     return (head.rsplit("\n", 1)[0] if "\n" in head else head) + "\n[...truncated]"
 
 
+_SECTION_RE = re.compile(r"^\W*(GOAL|NEXT|STATE|DONE|FAILED)\b")
+_OLDER = "- [older work left out]"
+
+
+def fit_summary(text, limit):
+    """``text`` within ``limit`` characters by leaving out the oldest finished work, the end of
+    DONE (it runs newest first). None when it does not have that shape or DONE is not enough.
+    A model asked to shorten its own summary cannot count: it ran over again or lost half."""
+    lines = [line for line in text.splitlines() if line.strip() != _OLDER]
+    at = {}
+    for i, line in enumerate(lines):
+        m = _SECTION_RE.match(line)
+        if m:
+            at.setdefault(m.group(1), i)
+    if "NEXT" not in at or "DONE" not in at or at["NEXT"] > at["DONE"]:
+        return None
+    end = min([i for i in at.values() if i > at["DONE"]], default=len(lines))
+    size = sum(len(line) + 1 for line in lines) + len(_OLDER)
+    keep = end
+    while size > limit and keep > at["DONE"] + 1:
+        keep -= 1
+        size -= len(lines[keep]) + 1
+    return "\n".join(lines[:keep] + [_OLDER] + lines[end:]) if size <= limit else None
+
+
 def _room(backend):
-    """Arguments that give a llama.cpp server room for the whole character budget. Its default of
+    """Arguments that let a llama.cpp server finish: a token for every character of the budget,
+    over twice what it takes, because models overshoot and ``fit_summary`` needs the end. The default of
     1,024 tokens is ~2,500 characters of paths and hashes: 118 of 132 summaries on one machine
     ended there, without STATE and NEXT, and the next one copied the last up to the same place,
     so new work never got in. A longer reply also gets longer to arrive, at the default's pace."""
-    tokens = SUMMARY_MAX_CHARS // 2
+    tokens = SUMMARY_MAX_CHARS
     if getattr(backend, "kind", None) != "llamacpp" or tokens <= 1024:
         return {}
     return {"gen_params": {"max_tokens": tokens}, "timeout": 120 * tokens // 1024}
@@ -241,6 +267,12 @@ def condense_summary(text, log=None, quiet=False, hooks=True):
     `hooks` is False because the caller's own pair already covers it."""
     if len(text) <= SUMMARY_MAX_CHARS:
         return text
+    fitted = fit_summary(text, SUMMARY_MAX_CHARS)
+    if fitted is not None:
+        if log:
+            log.info("Summary too long (%d chars, limit %d): oldest finished work left out, now %d",
+                     len(text), SUMMARY_MAX_CHARS, len(fitted))
+        return fitted
     if quiet or not hooks:
         return _condense_summary(text, log, quiet)
     _phase("summary_start", kind="condense", blocking=True, messages=0)
@@ -269,7 +301,7 @@ def _condense_summary(text, log, quiet):
         f"{text}"
     )
     try:
-        condensed = summary_request(prompt)
+        condensed = summary_request(prompt, extra=_room(DEPS["summary_backend"]()))
         if len(condensed) > SUMMARY_MAX_CHARS:
             # Model didn't comply — hard truncate as last resort
             if log:
