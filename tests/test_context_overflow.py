@@ -10,8 +10,8 @@ def test_context_overflow_max_attempts():
         mock_request.side_effect = ContextOverflowError()
         
         history = [{"role": "user", "content": "Hello"}]
-        # Provide a long summary so it can be truncated multiple times
-        summary = {"text": "a" * 2048, "up_to": 0}
+        # A summary long enough to be cut on every attempt
+        summary = {"text": "a" * 1200 * 2 ** 10, "up_to": 0}
         files = {}
         mock_log = MagicMock(spec=logging.Logger)
         
@@ -36,7 +36,8 @@ def test_context_overflow_summary_truncation():
         mock_request.side_effect = ContextOverflowError()
         
         history = [{"role": "user", "content": "Hello"}]
-        summary = {"text": "This is a very long summary that should be truncated", "up_to": 0}
+        text = "GOAL: root the device\nNEXT: flash the image\n" + "- one more thing done\n" * 300
+        summary = {"text": text, "up_to": 0}
         files = {}
         mock_log = MagicMock(spec=logging.Logger)
         
@@ -65,9 +66,10 @@ def test_context_overflow_summary_truncation():
                                      presence_penalty=0.0)
             
             assert result == "error"
-            # Initial len: 54. First truncation: 27. Second: 13...
-            # It should be much smaller than 54.
-            assert len(summary["text"]) < 54
+            # Halved while that wins room, never to a stump: the task and the next step stay.
+            assert 500 < len(summary["text"]) < 1200
+            assert summary["text"].startswith("GOAL: root the device\nNEXT: flash the image\n")
+            assert summary["text"].endswith("done\n[...truncated]")
 
 def test_context_overflow_reduction_step():
     """Test that _ctx_max_messages is decreased on overflow."""

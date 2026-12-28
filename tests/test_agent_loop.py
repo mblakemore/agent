@@ -517,7 +517,7 @@ def test_context_overflow_summary_truncation(mock_config, mock_llm, mock_emit):
         {"role": "assistant", "content": "Hi there"}
     ]
     # Large summary to be truncated
-    summary_state = {"text": "A" * 1000, "up_to": 0}
+    summary_state = {"text": "A" * 4000, "up_to": 0}
     
     # Overflow -> Success
     mock_llm.side_effect = [

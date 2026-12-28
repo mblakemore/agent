@@ -342,6 +342,10 @@ class Backend(Protocol):
     # thinking ignores it and must not forward it as a sampling parameter.
 
 
+class CutText(str):
+    """A completion the token limit ended: its last words, and whatever was to follow, are missing."""
+
+
 # ── FakeBackend (F8b test seam) ─────────────────────────────────────────
 #
 # The test suite blocked live-endpoint escapes by CONVENTION (patching a wrapper symbol); a
@@ -977,8 +981,12 @@ class LlamacppBackend:
                 timeout=timeout,
             )
             response.raise_for_status()
-            text = response.json()["choices"][0]["message"]["content"].strip()
+            choice = response.json()["choices"][0]
+            text = choice["message"]["content"].strip()
             ok = True
+            if choice.get("finish_reason") == "length":
+                log.warning("backend.complete: the reply was cut off at %d tokens", request_body["max_tokens"])
+                return CutText(text)
             return text
         finally:
             latency_ms = int((time.monotonic() - t0) * 1000)

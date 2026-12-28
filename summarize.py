@@ -20,7 +20,7 @@ import requests
 import context_window as _cw
 import skills as _skills
 import telemetry
-from llm_backend import BedrockBudgetExceeded
+from llm_backend import BedrockBudgetExceeded, CutText
 
 DEPS = {
     "summary_backend": lambda: None,            # the backend summaries go to (swapped by a failover)
@@ -42,6 +42,7 @@ DEPS = {
 }
 SUMMARY_THRESHOLD = 5       # messages out of the window before a summary is due
 SUMMARY_MAX_CHARS = 4000    # a longer summary is condensed
+SHRINK_FLOOR_CHARS = 1200   # shrink_summary leaves a shorter one alone
 
 
 def configure(threshold=None, max_chars=None, **deps):
@@ -166,6 +167,7 @@ def summary_request(prompt, base_url=None, model=None, **kwargs):
         import logging
         log = logging.getLogger("agent")
 
+    extra = kwargs.get("extra") or {}      # more arguments for the backend's complete()
     try:
         backend = DEPS["summary_backend"]()
         if backend.kind == "llamacpp" and (base_url or model):
@@ -176,16 +178,51 @@ def summary_request(prompt, base_url=None, model=None, **kwargs):
             if model:
                 override_cfg["model"] = model
             transient = DEPS["build_backend"]({**override_cfg, "kind": "llamacpp"})
-            return transient.complete(prompt=prompt)
+            return transient.complete(prompt=prompt, **extra)
         if backend.kind != "llamacpp" and (base_url or model):
             log.debug(
                 "summary_request ignoring base_url/model override — "
                 "summary backend kind=%s",
                 backend.kind,
             )
-        return backend.complete(prompt=prompt)
+        return backend.complete(prompt=prompt, **extra)
     except Exception as e:
         raise e
+
+
+def _whole_lines(text, limit=None):
+    """``text`` up to its last complete line (within ``limit`` characters), with a mark that
+    something is missing. The sections a resumed agent needs most come first."""
+    head = text if limit is None else text[:limit]
+    return (head.rsplit("\n", 1)[0] if "\n" in head else head) + "\n[...truncated]"
+
+
+def _room(backend):
+    """Arguments that give a llama.cpp server room for the whole character budget. Its default of
+    1,024 tokens is ~2,500 characters of paths and hashes: 118 of 132 summaries on one machine
+    ended there, without STATE and NEXT, and the next one copied the last up to the same place,
+    so new work never got in. A longer reply also gets longer to arrive, at the default's pace."""
+    tokens = SUMMARY_MAX_CHARS // 2
+    if getattr(backend, "kind", None) != "llamacpp" or tokens <= 1024:
+        return {}
+    return {"gen_params": {"max_tokens": tokens}, "timeout": 120 * tokens // 1024}
+
+
+def _checked(text):
+    if not text.strip():
+        raise ValueError("the summary came back empty")     # the caller keeps the last one
+    return _whole_lines(text) if isinstance(text, CutText) else text
+
+
+def request_summary(prompt, **kwargs):
+    """``summary_request`` for the conversation summary, which has to arrive whole."""
+    return _checked(summary_request(prompt, extra=_room(DEPS["summary_backend"]()), **kwargs))
+
+
+def shrink_summary(text):
+    """Half of a summary for a request that still does not fit, or None when so little is left
+    that cutting it would cost the agent its task and win no room."""
+    return _whole_lines(text, len(text) // 2) if len(text) >= SHRINK_FLOOR_CHARS else None
 
 
 def _phase(name, **info):
@@ -225,7 +262,9 @@ def _condense_summary(text, log, quiet):
     prompt = (
         f"The following summary is too long ({len(text)} chars). "
         f"Rewrite it in under {SUMMARY_MAX_CHARS // 2} characters. "
-        f"Keep ALL file paths, decisions, failures, and completed actions. "
+        f"Keep the sections in this order: GOAL, NEXT, STATE, DONE (newest first), FAILED. "
+        f"Keep GOAL, NEXT and STATE whole, and the file paths, decisions and failures; "
+        f"merge the oldest DONE entries. "
         f"Remove filler and verbose descriptions. Be maximally terse.\n\n"
         f"{text}"
     )
@@ -235,7 +274,9 @@ def _condense_summary(text, log, quiet):
             # Model didn't comply — hard truncate as last resort
             if log:
                 log.warning("Condensed summary still too long (%d chars), truncating", len(condensed))
-            condensed = condensed[:SUMMARY_MAX_CHARS].rsplit('\n', 1)[0] + "\n[...truncated]"
+            condensed = _whole_lines(condensed, SUMMARY_MAX_CHARS)
+        elif isinstance(condensed, CutText):
+            condensed = _whole_lines(condensed)
         if log:
             log.info("Condensed summary: %d → %d chars", len(text), len(condensed))
         if not quiet:
@@ -244,7 +285,7 @@ def _condense_summary(text, log, quiet):
     except Exception as e:
         if log:
             log.error("Condense failed (%s), truncating as fallback", e)
-        return text[:SUMMARY_MAX_CHARS].rsplit('\n', 1)[0] + "\n[...truncated]"
+        return _whole_lines(text, SUMMARY_MAX_CHARS)
 
 
 def build_summary_prompt(old_summary, new_messages):
@@ -259,11 +300,12 @@ def build_summary_prompt(old_summary, new_messages):
     structure_instruction = (
         f"Write a CONCISE summary of at most {_budget} characters with these sections:\n"
         "GOAL: One line — the objective.\n"
-        "DONE: Bullet list of completed actions with file paths. Critical — prevents re-doing work.\n"
-        "FAILED: Approaches that failed and why (one line each).\n"
-        "STATE: Current state in 1-2 sentences.\n"
         "NEXT: The single next action.\n"
-        "Be terse. Use file paths, not descriptions. No filler.\n\n"
+        "STATE: Current state in 1-2 sentences, from the newest messages.\n"
+        "DONE: Bullet list of completed actions with file paths, NEWEST FIRST. Critical — prevents re-doing work.\n"
+        "FAILED: Approaches that failed and why (one line each).\n"
+        "Be terse. Use file paths, not descriptions. No filler. When room runs short, merge the "
+        "oldest DONE entries into one line; never leave out NEXT, STATE or the newest work.\n\n"
         "CRITICAL PRESERVATION RULES:\n"
         "- Always preserve EXACT file paths and line numbers that were modified.\n"
         "- Always preserve the specific code change (e.g. 'added sys.stdout.reconfigure() to agent.py:main()').\n"
@@ -474,7 +516,8 @@ def generate_summary(old_summary, new_messages, log):
             reason_exc,
         )
         try:
-            summary = DEPS["main_backend"]().complete(prompt=prompt)
+            main = DEPS["main_backend"]()
+            summary = _checked(main.complete(prompt=prompt, **_room(main)))
             log.info("SUMMARY (fallback): %s", summary)
             return summary
         except Exception as e2:
@@ -485,7 +528,7 @@ def generate_summary(old_summary, new_messages, log):
     try:
         # Try dedicated summary endpoint first — via summary_request, which
         # now routes through _summary_backend.complete (plan task 1.4).
-        summary = summary_request(prompt, log=log)
+        summary = request_summary(prompt, log=log)
         telemetry.record_summary()
         log.info("SUMMARY: %s", summary)
         if telemetry.verbose_enabled():
@@ -508,7 +551,7 @@ def generate_summary(old_summary, new_messages, log):
         if DEPS["trigger_failover"](log, 'summary', cause=e):
             log.info("Retrying summary with failover backend...")
             try:
-                summary = summary_request(prompt, log=log)
+                summary = request_summary(prompt, log=log)
                 telemetry.record_summary()
                 log.info("SUMMARY (retry): %s", summary)
                 return summary
@@ -575,11 +618,11 @@ class AsyncSummarizer:
                 # Routes through summary_request which delegates to the
                 # summary backend under the hood (plan task 1.4).
                 try:
-                    result = summary_request(prompt)
+                    result = request_summary(prompt)
                 except (requests.ConnectionError, requests.Timeout) as e:
                     self._log.warning("Async summary endpoint unavailable (%s), "
                                       "falling back to main model", e)
-                    result = summary_request(
+                    result = request_summary(
                         prompt,
                         base_url=DEPS["base_url"](),
                         model=self._config["llm"]["model"],

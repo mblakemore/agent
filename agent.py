@@ -6050,15 +6050,16 @@ class _Run:
                 if current_count <= 2:
                     # Already at minimum messages — aggressively truncate the summary
                     # instead of trying to reduce messages further
-                    if self.summary_state["text"]:
+                    _shorter = _summ.shrink_summary(self.summary_state["text"] or "")
+                    if _shorter:
                         old_len = len(self.summary_state["text"])
-                        self.summary_state["text"] = self.summary_state["text"][:old_len // 2]
+                        self.summary_state["text"] = _shorter
                         self.log.warning("Context overflow (attempt %d/%d): at min messages, "
                                     "truncating summary from %d to %d chars",
                                     _ctx_attempt + 1, _CTX_REDUCE_MAX, old_len, len(self.summary_state["text"]))
                         _emit("on_notice", "info", "[Context overflow — truncating summary to fit]")
                     else:
-                        self.log.error("Context overflow with no summary and minimal messages — cannot reduce further")
+                        self.log.error("Context overflow with little or no summary and minimal messages — cannot reduce further")
                         _emit("on_error", "Error: context overflow — cannot reduce further")
                         _note_error_kind("context")
                         return "error"
