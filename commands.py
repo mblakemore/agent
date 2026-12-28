@@ -47,6 +47,7 @@ def _cmd_help(ctx: SimpleNamespace, args: str) -> None:
         "  /tools [N|all] — show buffered tool calls (default: all; N = last N only)",
         "  /tools list|search WORDS|load NAMES|core|defer|hide NAME [--save] — the lazy-tool tiers",
         "  /skill [list|NAME|reload] — the skills (instruction files); NAME loads one next turn",
+        "  /autoupdates [on|off] — turn automatic updates of agent.py on or off",
         "  /restart [reason] — restart the agent process with -c: same session, new code",
         "  /phase         — show current phase checkpoint",
         "  exit/quit      — end the session",
@@ -463,6 +464,29 @@ def _cmd_setup(ctx: SimpleNamespace, args: str) -> None:
     ctx.log.info("/setup wrote %s (sections: %s)", cfg_path, sorted(updates))
 
 
+def _cmd_autoupdates(ctx: SimpleNamespace, args: str) -> None:
+    """`/autoupdates` flips automatic updates, `/autoupdates on|off` sets them. Persisted to
+    .agent/config.json; the background checks follow at once (auto_update.switch)."""
+    import auto_update as U
+    prefs = ctx.config.get("preferences") or {}
+    word = args.lower()
+    if word not in ("", "on", "off"):
+        safe_cb(ctx.cb, "on_notice", "warn", f"usage: /autoupdates [on|off] — got: {args!r}")
+        return
+    on = word == "on" if word else prefs.get("auto_update") is not True
+    if on and not U.available():
+        safe_cb(ctx.cb, "on_notice", "warn",
+                "agent.py is not running from a git checkout, so it cannot update itself")
+        return
+    hours = U.hours_of(prefs)
+    ctx.set_auto_update(on)
+    U.switch(on, hours)
+    when = "at each start" + (f" and every {hours:g} hours while running" if hours > 0 else "")
+    safe_cb(ctx.cb, "on_notice", "success",
+            f"automatic updates {'on: ' + when if on else 'off'} (persisted to ./.agent/config.json)")
+    ctx.log.info("Automatic updates turned %s via /autoupdates", "on" if on else "off")
+
+
 def _cmd_restart(ctx: SimpleNamespace, args: str) -> None:
     """`/restart [reason]`: end the session the way 'exit' does, after a checkpoint, and
     re-execute the process with -c so the same session continues on the new code. The
@@ -490,6 +514,7 @@ _COMMANDS: dict[str, Callable[[SimpleNamespace, str], None]] = {
     "/verbose": _cmd_verbose,
     "/tools": _cmd_tools,
     "/skill": _cmd_skill,
+    "/autoupdates": _cmd_autoupdates,
     "/restart": _cmd_restart,
     "/phase": _cmd_phase,
     "/agent": _cmd_agent,

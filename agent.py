@@ -4190,6 +4190,7 @@ class _Session:
                     summary_base_url=getattr(_summary_backend, "base_url", None),
                     setup_logger=_setup_logger, pick_model=_pick_model_interactive,
                     set_model=_cfg.set_model_for_role, set_system_prompt=_cfg.set_system_prompt,
+                    set_auto_update=_cfg.set_auto_update,
                     get_effort=_cfg.get_effort_for_role, set_effort=_cfg.set_effort_for_role,
                     render_context_bar=_render_context_bar,
                     refresh_cb_log=_refresh_cb_log, apply_setup=_apply_setup_updates, request_restart=_request_restart)
@@ -4367,6 +4368,7 @@ class _Session:
                     # .agent/config.json. Keeps commands.py free of business logic.
                     set_model=_cfg.set_model_for_role,
                     set_system_prompt=_cfg.set_system_prompt,
+                    set_auto_update=_cfg.set_auto_update,
                     get_effort=_cfg.get_effort_for_role,
                     set_effort=_cfg.set_effort_for_role,
                     render_context_bar=_render_context_bar,
@@ -9084,9 +9086,9 @@ def main():
         _prefs = _config.get("preferences") or {}
         auto_update.at_startup(_prefs.get("auto_update") is True,
                                ask=_restarted_by != "tool", say=_say_before_session)
+        auto_update.began()
         if _prefs.get("auto_update") is True:
-            _hours = _prefs.get("auto_update_hours", 6)
-            auto_update.watch(_hours if isinstance(_hours, (int, float)) else 6)
+            auto_update.watch(auto_update.hours_of(_prefs))
 
     if args.repeat is not None:
         n = args.repeat

@@ -52,8 +52,10 @@ macOS needs nothing else. The pinned packages ship wheels for Intel and Apple Si
 
 ## Automatic updates
 
-Off unless you say yes in the [setup wizard](setup-wizard.md) (`/setup`) or set
-[`preferences.auto_update`](config-reference.md#preferences) to `true`. It runs whatever is newest
+Off unless you say yes in the [setup wizard](setup-wizard.md) (`/setup`), type
+`/autoupdates` in a session (again to turn it off), or set
+[`preferences.auto_update`](config-reference.md#preferences) to `true`. The setting belongs to the
+folder you run the agent in. It runs whatever is newest
 on the branch you follow, so turn it on only for a remote you trust.
 
 With it on, each start at a terminal, `/restart` included, fetches the branch your checkout

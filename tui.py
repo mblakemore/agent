@@ -130,6 +130,7 @@ _SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/context", "show current context usage"),
     ("/model",   "pick a different model"),
     ("/system",  "show, set or clear your own system prompt"),
+    ("/autoupdates", "turn automatic updates of agent.py on or off"),
     ("/verbose", "toggle compact/full tool output"),
     ("/tools",   "show buffered tool calls — /tools N or /tools all"),
 ]

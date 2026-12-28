@@ -761,3 +761,9 @@ def set_system_prompt(text):
     on every request, so it applies from the next one."""
     _cfg().setdefault("preferences", {})["system_prompt"] = text
     return persist_value("preferences", "system_prompt", text)
+
+
+def set_auto_update(on):
+    """Set ``preferences.auto_update`` for this session and in ``./.agent/config.json``."""
+    _cfg().setdefault("preferences", {})["auto_update"] = on
+    return persist_value("preferences", "auto_update", on)

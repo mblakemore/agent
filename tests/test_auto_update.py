@@ -9,6 +9,7 @@ import pytest
 
 import agent
 import auto_update as U
+import commands
 import restart_state
 from wizard_ui import PlainUI
 
@@ -261,7 +262,17 @@ def bg(repo, monkeypatch):
     monkeypatch.setattr(U, "_notice", "")
     monkeypatch.setattr(U, "_failed", set())
     monkeypatch.setattr(U, "on_change", None)
-    return repo
+    monkeypatch.setattr(U, "_paused", False)
+    monkeypatch.setattr(U, "_hours", 6)
+    monkeypatch.setattr(U, "_started", None)
+    monkeypatch.setattr(U, "_thread", None)
+    monkeypatch.setattr(U, "_stop", threading.Event())
+    monkeypatch.setattr(U, "_wake", threading.Event())
+    monkeypatch.setattr(U, "_load_the_rest", lambda: None)
+    yield repo
+    U.finish(lambda _text: None)
+    if U._thread is not None:
+        U._thread.join(10)
 
 
 def test_a_due_look_pulls_and_says_so(bg):
@@ -341,9 +352,6 @@ def test_the_thread_looks_and_an_exit_waits_only_for_a_move(bg, monkeypatch):
     _up, mine = bg
     looked, said = threading.Event(), []
     monkeypatch.setattr(U, "LOOK_S", 0.01)
-    monkeypatch.setattr(U, "_thread", None)
-    monkeypatch.setattr(U, "_stop", threading.Event())
-    monkeypatch.setattr(U, "_load_the_rest", lambda: None)
 
     def slow(started, hours):
         assert started == head(mine) and hours == 6
@@ -352,12 +360,106 @@ def test_the_thread_looks_and_an_exit_waits_only_for_a_move(bg, monkeypatch):
         time.sleep(0.2)
         U._applying.clear()
     monkeypatch.setattr(U, "look", slow)
+    U.began()
     U.watch(6)
     assert looked.wait(10)
     U._thread.join(0)
     U.finish(said.append)
     U._thread.join(10)
     assert not U._thread.is_alive() and not U._applying.is_set() and len(said) <= 1
+
+
+# ── /autoupdates ──────────────────────────────────────────────────────────────
+
+def command(line, prefs):
+    """Type it; what it said, as (level, text)."""
+    from types import SimpleNamespace
+    from unittest import mock
+    ctx = SimpleNamespace(cb=mock.MagicMock(), log=mock.MagicMock(), config={"preferences": prefs},
+                          set_auto_update=lambda on: prefs.update(auto_update=on))
+    assert commands.handle_command(line, ctx)
+    return ctx.cb.on_notice.call_args.args
+
+
+def until(what):
+    end = time.time() + 10
+    while not what() and time.time() < end:
+        time.sleep(0.01)
+    assert what()
+
+
+def test_the_command_switches_and_sets(bg):
+    prefs = {}
+    level, text = command("/autoupdates", prefs)
+    assert prefs["auto_update"] is True and level == "success" and "every 6 hours" in text
+    command("/autoupdates", prefs)
+    assert prefs["auto_update"] is False
+    command("/autoupdates off", prefs)
+    assert prefs["auto_update"] is False
+    assert command("/autoupdates maybe", prefs)[0] == "warn" and prefs["auto_update"] is False
+    assert U._thread is None                        # piped input: nothing runs in the background
+
+
+def test_on_needs_a_git_checkout(bg, monkeypatch):
+    monkeypatch.setattr(U, "available", lambda: False)
+    prefs = {}
+    assert command("/autoupdates on", prefs)[0] == "warn" and prefs == {}
+
+
+def test_on_looks_at_once_and_off_stops(bg, monkeypatch):
+    up, mine = bg
+    U.began()
+    prefs = {"auto_update_hours": 1e-9}
+    commit(up, mod__py=edit(0, "x0 = 'new'\n"))
+    command("/autoupdates on", prefs)
+    until(lambda: U.notice() == U.APPLIED)
+    assert head(mine) == head(up)
+    command("/autoupdates off", prefs)
+    assert U.notice() == U.APPLIED                  # still true: the code on disk is newer
+    looks = []
+    monkeypatch.setattr(U, "look", lambda *a: looks.append(a))
+    U._wake.set()
+    until(lambda: not U._wake.is_set())
+    time.sleep(0.05)
+    assert looks == []
+    command("/autoupdates on", prefs)               # the same thread takes it up again
+    until(lambda: looks)
+
+
+def test_on_notices_a_pull_from_earlier_in_the_session(bg, monkeypatch):
+    up, mine = bg
+    loaded = []
+    monkeypatch.setattr(U, "_load_the_rest", lambda: loaded.append(1))
+    U.began()
+    commit(up, mod__py=edit(0, "x0 = 'new'\n"))
+    git(mine, "pull", "-q")
+    command("/autoupdates on", {})
+    until(lambda: U.notice() == U.APPLIED)
+    assert loaded == []                             # they would be the new version's
+
+
+def test_off_takes_back_an_update_that_waits_for_a_restart(bg, monkeypatch):
+    up, mine = bg
+    monkeypatch.setattr(U, "_notice", U.WAITING)
+    command("/autoupdates off", {"auto_update": True})
+    assert U.notice() == ""
+    started = head(mine)
+    commit(up, mod__py=edit(0, "x0 = 'new'\n"))
+    U.look(started, 1e-9)                           # a look that was already under way
+    assert head(mine) == started and U.notice() == ""
+
+
+def test_the_setting_is_kept(tmp_path, monkeypatch):
+    import json
+    import agent_config
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(agent, "_config", {"preferences": {"verbose": True}})
+    (tmp_path / ".agent").mkdir()
+    (tmp_path / ".agent" / "config.json").write_text('{"preferences": {"verbose": true}}')
+    agent_config.set_auto_update(True)
+    assert json.loads((tmp_path / ".agent" / "config.json").read_text())["preferences"] == {
+        "verbose": True, "auto_update": True}
+    assert agent._config["preferences"]["auto_update"] is True
 
 
 def test_every_late_module_is_loaded_before_an_update(monkeypatch):

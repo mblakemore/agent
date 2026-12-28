@@ -42,6 +42,10 @@ _notice = ""
 _failed = set()                 # versions that did not start here: the background leaves them be
 _applying = threading.Event()   # the checkout is being moved
 _stop = threading.Event()
+_wake = threading.Event()       # look now rather than at the next LOOK_S
+_paused = False                 # /autoupdates off: the thread stays, and leaves the checkout alone
+_hours = 6
+_started = None                 # the commit this process runs
 _thread = None
 
 
@@ -280,6 +284,8 @@ def _update(ask, ui, say, background=False):
                + f"; a copy is in git stash (git -C {ROOT} stash list).")
     if background and _git("diff", "--quiet", old, new, "--", "requirements.txt")[0] != 0:
         raise NeedsPerson("the new version changes its Python packages")
+    if background and _paused:
+        raise Stop("turned off meanwhile")
     say(f"Updating agent.py ({count} new commit(s))…")
     _install_requirements(old, new)
     _applying.set()
@@ -401,28 +407,59 @@ def look(started, hours):
                     waiting = WAITING
                 except Stop as e:
                     log.info("auto_update: not updated: %s", e)
-            _set_notice(APPLIED if _code_moved(started) else waiting)
+            _set_notice(APPLIED if _code_moved(started) else "" if _paused else waiting)
     except Stop as e:
         log.debug("auto_update: %s", e)
     except Exception:  # noqa: BLE001 - never the session's problem
         log.debug("auto_update: look failed", exc_info=True)
 
 
+def hours_of(prefs):
+    """`preferences.auto_update_hours`, or the default when it is not a number."""
+    hours = prefs.get("auto_update_hours", 6)
+    return hours if isinstance(hours, (int, float)) else 6
+
+
+def began():
+    """Remember the commit this process runs. Called at every start at a terminal: updates may
+    be turned on later, when the checkout has already moved."""
+    global _started
+    if available():
+        rc, out, _ = _git("rev-parse", "HEAD")
+        _started = out.decode().strip() if rc == 0 else None
+
+
+def switch(on, hours=6):
+    """/autoupdates: turn the background looks on (the first one right away) or off. Without
+    ``began`` (piped input) there are none to turn on."""
+    global _paused, _hours
+    _paused, _hours = not on, hours
+    if not on:
+        if _notice == WAITING:      # a restart would not fetch it now
+            _set_notice("")
+    elif _started:
+        _wake.set()
+        watch(hours)
+
+
 def watch(hours):
     """Start the background thread. ``hours``: how often to fetch; 0 only notices what others
     pulled."""
-    global _thread
-    if not available() or _thread is not None:
+    global _thread, _hours
+    if _thread is not None or not _started:
         return
-    rc, out, _ = _git("rev-parse", "HEAD")
-    if rc != 0:
-        return
-    started = out.decode().strip()
+    _hours = hours
+    started = _started
 
     def loop():
-        _load_the_rest()
-        while not _stop.wait(LOOK_S):
-            look(started, hours)
+        with contextlib.suppress(Stop):
+            if not _code_moved(started):    # else they would come from the newer version
+                _load_the_rest()
+        while not _stop.is_set():
+            _wake.wait(LOOK_S)
+            _wake.clear()
+            if not _stop.is_set() and not _paused:
+                look(started, _hours)
     _thread = threading.Thread(target=loop, name="auto-update", daemon=True)
     _thread.start()
 
@@ -431,6 +468,7 @@ def finish(say=print):
     """Before the process ends or re-executes: stop the thread, and let an update that is moving
     the checkout get to its end (or back)."""
     _stop.set()
+    _wake.set()
     if _thread is not None and _applying.is_set():
         say("Finishing an update…")
         _thread.join(150)
