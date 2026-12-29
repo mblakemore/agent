@@ -25,6 +25,7 @@ import tui  # noqa: E402
     ("Okay, so the test fails.\nNow I'll write the config and clear the old cache.", "Now I'll write the config and clear the old cache"),
     ("Good, let me check `a.py` and **b.py**: both matter.", "Good, let me check a.py and b.py: both matter"),
     ("Should I edit first? The edit depends on the read.", "The edit depends on the read"),
+    ("I'll read a.py. Let me just call both within the same block.", "I'll read a.py"),
     ("The user wants X. Hmm, what now?", ""), ("", ""), (None, ""), ("ok", ""),
     ("Ahora voy a leer el archivo.", "Ahora voy a leer el archivo")])
 def test_the_sentence_that_says_what_comes_next(thinking, said):
@@ -117,10 +118,18 @@ def test_a_failure_is_marked_and_words_are_made_up_when_there_are_none(screen):
     assert screen.chat() == "\n → Reading a.py ✻ [read_file, read_file ✗]\n"
 
 
+def test_a_command_that_ends_with_an_exit_code_is_marked(screen):
+    screen.on()
+    for result in ("[session: default] exit=1\nno", "[session: default] exit=0\nfine"):
+        screen.cb.on_reply("", [("exec_command", {})])
+        screen.cb.on_tool_result("exec_command", {}, result, False)
+    assert screen.chat() == "\n → Running a command ✻ [exec_command ✗]\n → Running a command ✻ [exec_command]\n"
+
+
 def test_warnings_and_errors_show_in_both_after_the_step_in_progress(screen):
     screen.on()
     step(screen, "Let me read it.", calls=READ, run=False)
-    assert screen.cb.stream_partial == " → Let me read it ✻ [read_file]" and not screen.chat().strip()
+    assert screen.cb.stream_partial == "\n → Let me read it ✻ [read_file]" and not screen.chat().strip()
     screen.cb.on_notice("warn", "[Lost the model server]")
     screen.cb.on_error("broken")
     screen.cb.on_cancelled("x")
@@ -140,7 +149,7 @@ def test_a_run_that_stops_leaves_no_step_behind(screen):
 def test_a_short_text_waits_and_a_long_one_is_a_message_at_once(screen):
     screen.on()
     screen.cb.on_stream_chunk("Let me see")
-    assert screen.cb.stream_partial == "Let me see" and not screen.chat().strip()
+    assert screen.cb.stream_partial == "\nLet me see" and not screen.chat().strip()
     screen.cb.on_stream_chunk(" what is here.\nThere are\nthr")
     assert screen.chat() == "\nAgent:\nLet me see what is here.\nThere are\n" and screen.cb.stream_partial == "thr"
     screen.cb.on_assistant_text("x")
@@ -225,6 +234,25 @@ def test_the_toolbar_names_the_other_view_and_the_model_by_its_file(screen, monk
     assert "F5 chat" in bar()
 
 
+def test_a_narrow_toolbar_keeps_the_view_key_and_one_row(screen, monkeypatch):
+    screen.on()
+    from prompt_toolkit.formatted_text import to_formatted_text
+    screen.session.config["llm"]["model"] = "/m/Qwen4-35B-A3B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf"
+    monkeypatch.chdir("/")
+    for width in (70, 80, 100, 130, 180):
+        monkeypatch.setattr(os, "get_terminal_size", lambda *a: os.terminal_size((width, 24)))
+        first = "".join(x[1] for x in to_formatted_text(screen.session._toolbar())).split("\n")[0]
+        assert "F5 details" in first and len(first) <= width, (width, first)
+    assert "F4 last message" in first and "…" not in first
+
+
+def test_boot_lines_take_one_row_each(screen, monkeypatch):
+    screen.on()
+    monkeypatch.setenv("COLUMNS", "60")
+    screen.cb.on_boot_progress("checking main backend — llamacpp " + "/long/path" * 20)
+    assert len(screen.details().strip("\n")) < 60
+
+
 def test_view_and_verbose(screen):
     screen.on()
     ctx = SimpleNamespace(cb=screen.cb, log=mock.Mock())
@@ -290,3 +318,15 @@ def test_wrapped_lines_keep_their_colours_and_line_up():
     rows = C.wrapped(long, 24).split("\n")
     assert all(len(r) < 24 for r in rows) and all(r.startswith("   word") for r in rows[1:])
     assert " ".join(C.wrapped(long, 24).split()) == long.strip()
+
+
+def test_a_cancelled_tool_stops_its_spinner(monkeypatch):
+    import agent
+    status = mock.Mock()
+    monkeypatch.setattr(agent, "StreamStatus", lambda emit=None: status)
+    monkeypatch.setattr(theme, "_no_color", lambda: False)
+    run = mock.Mock(func_name="exec_command", func_args={"command": "sleep 9"}, raw_args="{}", tool_id="1")
+    run._gate_and_execute.side_effect = agent.CancelledError()
+    with pytest.raises(agent.CancelledError):
+        agent._Run._dispatch_parsed_call(run)
+    status.finish.assert_called_once()

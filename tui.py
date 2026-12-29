@@ -64,6 +64,27 @@ def _prompt_is_active() -> bool:
     return getattr(_prompt_active, "on", False)
 
 
+def _fit_bar(hints, model, room):
+    """The key hints and the model name that fit in ``room`` columns: on a narrow terminal the
+    hints that can wait go first, then the middle of the name."""
+    hints = [h for h in hints if h]
+
+    def text():
+        return "  │  ".join(hints) + " " if hints else ""
+    for least in ("F4", "F3", "F2"):
+        if len(text()) + len(model) <= room:
+            break
+        hints = [h for h in hints if not h.startswith(least)]
+    keep = max(12, room - len(text()))
+    if len(model) > keep:
+        model = model[:keep // 2] + "…" + model[-(keep - keep // 2 - 1):]
+    for least in ("/help", "esc"):
+        if len(text()) + len(model) <= room:
+            break
+        hints = [h for h in hints if not h.startswith(least)]
+    return text(), model
+
+
 def _shorten_cwd(path: str) -> str:
     """Shorten `path` for display in the toolbar.
 
@@ -880,10 +901,19 @@ if _AVAILABLE:
         def _toolbar(self):
             # Escape anything user/config-controlled that lands in HTML() —
             # expat treats a stray & or < as fatally as the ESC byte above.
-            cwd = html.escape(Path(os.getcwd()).name or "/")
+            folder = Path(os.getcwd()).name or "/"
             # A local model is named by its path; the file name says it.
-            model = html.escape(os.path.basename(str(self.config.get("llm", {}).get("model", "?")).rstrip("/")) or "?")
+            name = os.path.basename(str(self.config.get("llm", {}).get("model", "?")).rstrip("/")) or "?"
             verbose = bool(getattr(self.cb, "verbose", False))
+            try:
+                width = os.get_terminal_size().columns
+            except OSError:
+                width = 80
+            other = {"chat": "F5 details", "details": "F5 chat"}.get(self.view() or "", "")
+            taken = len(f" {folder}  │  ") + (len("  │   verbose ") if verbose else 0) + 2
+            right_hint, name = _fit_bar(
+                ["F2 status", "F3 ask", "F4 last message", other, "esc·esc cancel", "/help"], name, width - taken)
+            cwd, model = html.escape(folder), html.escape(name)
 
             verbose_segment = (
                 f'<style fg="{_BAR_FG_HEX}" bg="{_BAR_BG_HEX}"> │ </style>'
@@ -901,23 +931,17 @@ if _AVAILABLE:
 
             # Right-aligned hint: minimal in-bar reminder of the two
             # keys an operator most often needs.
-            other = {"chat": "F5 details  │  ", "details": "F5 chat  │  "}.get(self.view() or "", "")
-            right_hint = f"F2 status  │  F3 ask  │  F4 last message  │  {other}esc·esc cancel  │  /help "
             right = (
                 f'<style fg="{_BAR_FG_HEX}" bg="{_BAR_BG_HEX}">{right_hint}</style>'
             )
 
             # Pad to terminal width so the bar spans the screen.
-            try:
-                width = os.get_terminal_size().columns
-            except OSError:
-                width = 80
             # No spinner/cancelling segment here: the working indicator
             # lives on the PROMPT LINE (see _prompt_message) — rendering it
             # in both places doubled it up in terminals where the toolbar
             # draws (field report 2026-08-13). The toolbar keeps its stable
             # identity: cwd / model / hints.
-            visible_base = f" {cwd}  │  {model} "
+            visible_base = f" {folder}  │  {name} "
             visible_len = (
                 len(visible_base)
                 + (len("  │   verbose ") if verbose else 0)
@@ -1026,7 +1050,7 @@ if _AVAILABLE:
             with transcript.only("details"):
                 super().on_tool_result(name, args, result, is_error)
             if self.chat is not None:
-                self.chat.tool_result(name, is_error)
+                self.chat.tool_result(name, is_error, result)
 
         def on_notice(self, level: str, msg: str) -> None:
             # "[…]" at the info level is the engine talking to itself (design system § 2.6).

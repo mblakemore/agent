@@ -124,10 +124,15 @@ def call(name, parts, text):
 _EXIT = re.compile(r"^\[session: [^\]]*\] exit=(-?\d+)")
 
 
+def exit_code(result):
+    """The exit code an exec_command result starts with, 0 when it names none."""
+    m = _EXIT.match(result or "")
+    return int(m.group(1)) if m else 0
+
+
 def outcome(result, seconds=None):
     """The end of an exec_command line: OK or the exit code, and how long it took."""
-    m = _EXIT.match(result or "")
-    code_ = int(m.group(1)) if m else 0
+    code_ = exit_code(result)
     text = theme.c(theme.GOOD, "OK", bold=True) if code_ == 0 else theme.c(theme.WARN, f"exit {code_}", bold=True)
     if seconds is not None and seconds >= 0.95:
         text += theme.c(SLATE, f" {seconds:.0f}s" if seconds < 60 else f" {seconds // 60:.0f}m{seconds % 60:02.0f}s")

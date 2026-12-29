@@ -7581,12 +7581,14 @@ class _Run:
                         self._prewrite_content = _pf.read()
             except Exception:
                 self._prewrite_content = None
-        r = self._gate_and_execute()
+        try:
+            r = self._gate_and_execute()
+        finally:                    # also when it was cancelled or refused
+            if use_spinner:
+                self.tool_status.first_token()
+                self.tool_status.finish()
         if r is not None:
             return r
-        if use_spinner:
-            self.tool_status.first_token()
-            self.tool_status.finish()
         _act.tool_finished(self.func_name, len(str(getattr(self, "result_str", "") or "")))
         _emit("on_tool_start", self.func_name, self.func_args)
         self._finish_result()

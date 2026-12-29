@@ -256,6 +256,10 @@ class TerminalCallbacks(NullCallbacks):
     # -- session lifecycle ----------------------------------------------
 
     def on_boot_progress(self, message: str) -> None:
+        # One row each: the banner erases as many rows as there were lines.
+        room = max(20, shutil.get_terminal_size((80, 24)).columns - 3)
+        if len(message) > room:
+            message = message[:room // 2] + "…" + message[-(room - room // 2 - 1):]
         self._print(theme.dim(f"  {message}"))
         self._boot_lines_printed += 1
 

@@ -26,6 +26,7 @@ _INTENT = re.compile(
     r"i have to|now|next|time to|going to|continue|continuing|moving on|start(?:ing)? (?:with|by))\b", re.I)
 _ASIDE = re.compile(r"^(?:the user|user |they (?:want|ask|said)|we (?:are|were) asked|hmm|wait|actually|but |however|"
                     r"the instructions?|the (?:system|prompt))", re.I)
+_MECHANICS = re.compile(r"\b(?:tool calls?|call (?:both|them|all)|(?:in|within) (?:one|the same|a single) \w+|in parallel)\b", re.I)
 _LEAD = re.compile(r"^(?:(?:ok(?:ay)?|so|hmm+|alright|well|wait|actually)[,.:!—–-]*\s+)+", re.I)
 
 
@@ -45,7 +46,7 @@ def intent(thinking):
     good = []
     for part in parts:
         part = part.strip().lstrip("-*•># ").strip()
-        if len(part) >= 8 and not part.endswith("?") and not part.startswith("```"):
+        if len(part) >= 8 and not part.endswith("?") and not part.startswith("```") and not _MECHANICS.search(part):
             good.append(part)
     for part in reversed(good):
         if _INTENT.match(part):
@@ -156,9 +157,10 @@ class ChatView:
     def partial(self):
         """For the live area above the spinner: the step at work, or the reply's last line."""
         if self._step is not None:
-            return theme.strip_ansi(self._step_line(self._step))
+            return ("" if self._last == "step" else "\n") + theme.strip_ansi(self._step_line(self._step))
         text = "".join(ch for ch in theme.strip_ansi(self._buf) if ch >= " " or ch in "\n\t")
-        return text.lstrip("\n")[-4000:]
+        text = text.lstrip("\n")[-4000:]
+        return "\n" + text if text and not self._message else text
 
     # -- events ------------------------------------------------------------
 
@@ -223,12 +225,13 @@ class ChatView:
         self._md.reset()
         self._reset_reply()
 
-    def tool_result(self, name, is_error):
+    def tool_result(self, name, is_error, result=""):
         if self._step is None:
             return
         for tool in self._step["tools"]:
             if tool[0] == name and tool[1] is None:
-                tool[1] = "error" if is_error else "ok"
+                bad = name == "exec_command" and paint.exit_code(result)    # may be fine: grep, a failing test
+                tool[1] = "error" if is_error else "exit" if bad else "ok"
                 break
         if all(state for _name, state in self._step["tools"]):
             self._commit_step()
@@ -248,15 +251,15 @@ class ChatView:
         self._last = "user"
 
     def _step_line(self, step):
-        shown = []
+        shown, bad = [], {"error": theme.ERR, "exit": theme.WARN}
         for name, state in step["tools"]:
             if shown and shown[-1][:2] == [name, state]:
                 shown[-1][2] += 1
             else:
                 shown.append([name, state, 1])
         tools = theme.c(paint.SLATE, ", ").join(
-            theme.c(theme.ERR if state == "error" else theme.SKY, name)
-            + (theme.c(paint.SLATE, f" ×{n}") if n > 1 else "") + (theme.c(theme.ERR, " ✗") if state == "error" else "")
+            theme.c(bad.get(state, theme.SKY), name) + (theme.c(paint.SLATE, f" ×{n}") if n > 1 else "")
+            + (theme.c(bad[state], " ✗") if state in bad else "")
             for name, state, n in shown)
         return (f" {theme.c(theme.CHROME, '→')} {step['text']} {theme.c(paint.LILAC, '✻')} "
                 f"{theme.c(paint.SLATE, '[')}{tools}{theme.c(paint.SLATE, ']')}")
