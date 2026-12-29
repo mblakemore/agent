@@ -273,17 +273,18 @@ class ChatView:
 
     def _step_line(self, step):
         shown, bad = [], {"error": theme.ERR, "exit": theme.WARN}
+        colour = {"ok": theme.GOOD, **bad}      # one that never finished stays grey
         for name, state in step["tools"]:
             if shown and shown[-1][:2] == [name, state]:
                 shown[-1][2] += 1
             else:
                 shown.append([name, state, 1])
         tools = theme.c(paint.SLATE, ", ").join(
-            theme.c(bad.get(state, theme.SKY), name) + (theme.c(paint.SLATE, f" ×{n}") if n > 1 else "")
+            theme.c(colour.get(state, paint.SLATE), name) + (theme.c(paint.SLATE, f" ×{n}") if n > 1 else "")
             + (theme.c(bad[state], " ✗") if state in bad else "")
             for name, state, n in shown)
-        return (f" {theme.c(theme.CHROME, '→')} {step['text']} {theme.c(paint.LILAC, '✻')} "
-                f"{theme.c(paint.SLATE, '[')}{tools}{theme.c(paint.SLATE, ']')}")
+        return (f" {theme.c(paint.ICE, '→')} {step['text']} {theme.c(paint.ICE, '✻')} "
+                f"{theme.c(paint.ICE, '[')}{tools}{theme.c(paint.ICE, ']')}")
 
     def _commit_step(self):
         step, self._step = self._step, None

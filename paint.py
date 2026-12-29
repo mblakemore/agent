@@ -15,6 +15,7 @@ import theme
 LILAC = (178, 153, 255)     # keywords, tool arrows
 PINK  = (255, 143, 199)     # numbers, constants
 FOAM  = (140, 240, 200)     # strings
+ICE   = (150, 215, 255)     # the chat view's step marks: → ✻ [ ]
 SLATE = (122, 132, 158)     # comments, line numbers, punctuation
 
 DIFF_LINES = 12             # changed lines shown for one edit

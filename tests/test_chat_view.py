@@ -419,3 +419,11 @@ def test_a_cancelled_tool_stops_its_spinner(monkeypatch):
     with pytest.raises(agent.CancelledError):
         agent._Run._dispatch_parsed_call(run)
     status.finish.assert_called_once()
+
+
+def test_step_colours(monkeypatch):
+    monkeypatch.setattr(theme, "_no_color", lambda: False)
+    line = C.ChatView()._step_line({"text": "Go", "tools": [["a", "ok"], ["b", "error"], ["c", "exit"], ["d", None]]})
+    for colour, text in ((paint.ICE, "→"), (paint.ICE, "✻"), (paint.ICE, "["), (paint.ICE, "]"), (theme.GOOD, "a"),
+                         (theme.ERR, "b"), (theme.WARN, "c"), (paint.SLATE, "d")):
+        assert theme.c(colour, text) in line
