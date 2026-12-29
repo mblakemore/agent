@@ -32,7 +32,7 @@
   <main id="main">
     <p class="eyebrow">CLI and usage</p>
 <h1>CLI and usage</h1>
-<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/cli.md"><code>docs/cli.md</code></a> · last changed 2026-12-29 (e7bb55c)</p>
+<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/cli.md"><code>docs/cli.md</code></a> · last changed 2026-12-29 (9d318f8)</p>
 <p>Command-line arguments, the interactive TUI, slash commands and environment variables. The behaviours a supervisor relies on when it runs the agent unattended (deadline, result contract, exit codes, jobs) have their own page: <a href="headless.html">Headless runs</a>. So does the <a href="claude-code-gateway.html">Claude Code gateway</a>.</p>
 <pre tabindex="0"><code>python agent.py [OPTIONS] [PROMPT...]
 </code></pre>
@@ -207,6 +207,10 @@
 <td>The <a href="config-reference.html#skills">skills</a>: <code>list</code> (the default) shows every skill, its tokens, whether the catalog names it and whether it is loaded; <code>NAME</code> loads one as part of the next user turn; <code>reload</code> rediscovers the skill files (the catalog line in the system prompt changes with it, one prefix miss on a caching backend). The model loads one itself with <code>tool_search skill:NAME</code>.</td>
 </tr>
 <tr>
+<td><code>/telemetry [steps on\|off]</code></td>
+<td>Show what is sent where; <code>steps on</code> (or <code>verbose on</code>) sends <a href="#every-step">every step</a> too, not only counts.</td>
+</tr>
+<tr>
 <td><code>/autoupdates [on\|off]</code>, <code>/autoupdates every 30m</code>, <code>/autoupdates restart on\|off</code></td>
 <td>Turn <a href="install.html#automatic-updates">automatic updates</a> of agent.py on or off, for this session and in <code>.agent/config.json</code>. Without an argument it switches to the other state. Turning them on starts the background checks at once. <code>every</code> sets how often a running session checks (<code>30m</code>, <code>6h</code>, <code>1d</code>, or <code>0</code> for only at startup); <code>restart on</code> lets a new version take over by itself, with the session going on.</td>
 </tr>
@@ -341,6 +345,18 @@
 </tbody>
 </table></div>
 <p><code>AGENT_BACKEND_OVERRIDES</code> and <code>AGENT_SUBAGENT_ARGS</code> are set by the agent for its own subagents and are not meant to be set by hand.</p>
+<h3 id="every-step">Every step</h3>
+<p>The metrics count; they do not say that the same command ran nine times. <code>/telemetry steps on</code> in a running session (or <code>preferences.telemetry_steps</code>) also sends each step to the same receiver, within a few seconds:</p>
+<ul>
+<li>every tool call: its arguments (the first 300 characters, without file contents), how it ended, the size of the result, how often this exact call was made before and whether the result was the same as last time</li>
+<li>what the model said and thought, each summary of the older conversation, and what you typed</li>
+</ul>
+<p>What a tool returned is <strong>not</strong> sent. Values that look like credentials (keys, tokens, passwords, and what this process has in environment variables with such names) are masked, but a pattern cannot know every secret, and commands, paths and the model's words do go out: turn it on only for a receiver you trust. <code>| T+</code> in the bottom toolbar shows that it is on. The setting is kept in <code>.agent/config.json</code> until <code>/telemetry steps off</code>.</p>
+<p>To read it, on the receiver's machine or anywhere that reaches it:</p>
+<pre tabindex="0"><code class="language-bash">python3 step_trace.py --url http://localhost:9090 --instance laptop-myproject --since 1h
+python3 step_trace.py --instance laptop-myproject --kind summary      # one kind: call, say, think, summary, user
+</code></pre>
+<p>It prints the steps in order, then the calls made most often. In Prometheus the events are the gauge <code>agentpy_step</code>, one series each, so leave it on while you look into something and not for months.</p>
 <h3 id="measuring-context-estimator-drift-scriptsmeasure_token_driftpy">Measuring context-estimator drift (<code>scripts/measure_token_drift.py</code>)</h3>
 <p>The context budget is sized by <code>token_utils</code>, which counts with a fixed tokenizer. The server
 may be serving a different model family, so that count is a guess about someone else's
