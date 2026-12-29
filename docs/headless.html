@@ -32,7 +32,7 @@
   <main id="main">
     <p class="eyebrow">Headless runs</p>
 <h1>Headless runs</h1>
-<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/headless.md"><code>docs/headless.md</code></a> · last changed 2026-12-29 (f22bae2)</p>
+<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/headless.md"><code>docs/headless.md</code></a> · last changed 2026-12-29 (d72fa44)</p>
 <p><code>agent.py -a</code> is often spawned by a supervisor — a batch queue, CI job, cron entry or another
 agent — that imposes a wall-clock budget, consumes a result, and kills the process on overrun.
 These behaviours exist for that audience; interactive sessions are untouched. The flags are on the
@@ -122,7 +122,10 @@ resets the window.</p>
 sources do not fit the context, read, summarized away and read again with another line range or
 another <code>grep</code>, so that no two calls are alike. After that many turns without a write, with two or
 more files read again since a summary, the model is told to copy what it knows into a notes file
-and to write the first piece of the work.</p>
+and to write the first piece of the work. When it goes on reading (or only writes notes) for half
+as many turns more, reads of those files are refused until it writes something else:
+<code>cycle.circling_block</code>, on by default, lifted after 10 refusals. Turn it off for a job that is
+all reading.</p>
 <h2 id="capability-refusals-end-the-run-bounded">Capability refusals end the run, bounded</h2>
 <p>A tool that exits non-zero saying the run was not granted something (a missing key, blocked
 egress, a permission, a quota) gets a one-time notice: do not build a substitute, <code>blocked</code> is the
