@@ -21,8 +21,8 @@ import tui  # noqa: E402
 
 
 @pytest.mark.parametrize("thinking,said", [
-    ("The user wants a fix. I need to see the file first. Let me read calc.py now.", "Let me read calc.py now"),
-    ("Okay, so the test fails.\nNow I'll write the config and clear the old cache.", "Now I'll write the config and clear the old cache"),
+    ("The user wants a fix. I need to see the file first. Let me read calc.py now.", "I need to see the file first. Let me read calc.py now"),
+    ("Okay, so the test fails.\nNow I'll write the config and clear the old cache.", "The test fails. Now I'll write the config and clear the old cache"),
     ("Good, let me check `a.py` and **b.py**: both matter.", "Good, let me check a.py and b.py: both matter"),
     ("Should I edit first? The edit depends on the read.", "The edit depends on the read"),
     ("I'll read a.py. Let me just call both within the same block.", "I'll read a.py"),
@@ -30,6 +30,24 @@ import tui  # noqa: E402
     ("Ahora voy a leer el archivo.", "Ahora voy a leer el archivo")])
 def test_the_sentence_that_says_what_comes_next(thinking, said):
     assert C.intent(thinking) == said
+
+
+@pytest.mark.parametrize("thinking,said", [
+    ("Is it there? Let me look at the file.", "Let me look at the file"),               # not a question
+    ("It fails on tax. Is it rounding? Let me look at calc.py.", "Let me look at calc.py"),  # only the sentence right before
+    ("Hmm, the user wants X. Let me look at calc.py.", "Let me look at calc.py"),
+    ("Reason " + "because " * 30 + "so. Let me look at calc.py.", "Let me look at calc.py"),
+    ("I'll fix it with round(). I'll add a test file.", "I'll fix it with round(). I'll add a test file")])
+def test_the_reason_comes_along_when_it_is_short(thinking, said):
+    assert C.intent(thinking) == said
+
+
+def test_what_the_model_says_with_a_call_is_never_cut(screen):
+    screen.on()
+    said = "I'll look at the tax function first, because " + "the rounding is off in a few places and " * 5 + "it matters"
+    assert C.STEP_CHARS < len(said) <= C.SHORT_CHARS
+    step(screen, text=said, calls=READ)
+    assert " ".join(screen.chat().split()) == f"→ {said} ✻ [read_file]"
 
 
 def test_a_long_sentence_is_cut_at_a_word():

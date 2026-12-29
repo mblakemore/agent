@@ -7,7 +7,7 @@
 
 The details view is everything callbacks.TerminalCallbacks prints. Both are recorded all the
 time (transcript.Recorder) and F5 or `/view` shows the other one. A step's words are what the
-model said with its tool calls, else a sentence of its thinking, else a line made from the calls.
+model said with its tool calls, else a sentence or two of its thinking, else a line made from the calls.
 """
 import os
 import re
@@ -17,7 +17,8 @@ import paint
 import theme
 import transcript
 
-STEP_CHARS = 160        # a step's words, at most
+STEP_CHARS = 160        # one sentence of the thinking, at most
+TWO_CHARS = 240         # the two of them: why, and what comes next
 SHORT_CHARS = 280       # a reply longer than this (or of several lines) is a message at once
 
 _INTENT = re.compile(
@@ -30,29 +31,39 @@ _MECHANICS = re.compile(r"\b(?:tool calls?|call (?:both|them|all)|(?:in|within) 
 _LEAD = re.compile(r"^(?:(?:ok(?:ay)?|so|hmm+|alright|well|wait|actually)[,.:!—–-]*\s+)+", re.I)
 
 
-def _tidy(text):
+def _tidy(text, limit=STEP_CHARS):
     text = " ".join(paint.plain_markdown(text).split())
-    if len(text) > STEP_CHARS:
-        text = text[:STEP_CHARS].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+    if len(text) > limit:
+        text = text[:limit].rsplit(" ", 1)[0].rstrip(",;:") + "…"
     else:
         text = text.rstrip(" .:")
     return text[:1].upper() + text[1:]
 
 
 def intent(thinking):
-    """The sentence of the model's thinking that says what it is about to do, "" when there is
-    none: the last one that announces something, else the first plain statement."""
+    """What the model's thinking says it is about to do, "" when it does not: the last sentence
+    that announces something, with the one before it (mostly the reason) when both are short;
+    else the first plain statement."""
     parts = re.split(r"(?<=[.!?])\s+|\n+", str(thinking or ""))
     good = []
     for part in parts:
         part = part.strip().lstrip("-*•># ").strip()
-        if len(part) >= 8 and not part.endswith("?") and not part.startswith("```") and not _MECHANICS.search(part):
-            good.append(part)
-    for part in reversed(good):
-        if _INTENT.match(part):
-            return _tidy(_LEAD.sub("", part))
+        if part:                    # "" keeps the place of one that does not suit
+            suits = (len(part) >= 8 and not part.endswith("?") and not part.startswith("```")
+                     and not _MECHANICS.search(part))
+            good.append(part if suits else "")
+    for i in range(len(good) - 1, -1, -1):
+        if _INTENT.match(good[i]):
+            what = _tidy(_LEAD.sub("", good[i]))
+            why = _LEAD.sub("", good[i - 1]) if i else ""
+            if why and not _ASIDE.match(good[i - 1]) and not _ASIDE.match(why):
+                why = _tidy(why, TWO_CHARS)
+                both = why + (" " if why.endswith(("!", "…")) else ". ") + what
+                if len(both) <= TWO_CHARS:
+                    return both
+            return what
     for part in good:
-        if not _ASIDE.match(part):
+        if part and not _ASIDE.match(part):
             return _tidy(_LEAD.sub("", part))
     return ""
 
@@ -219,7 +230,7 @@ class ChatView:
                 self._print_lines(rest=True)
                 said = ""
             self._commit_step()
-            self._step = {"text": _tidy(said) if said else intent(self._thought) or describe(calls),
+            self._step = {"text": _tidy(said, SHORT_CHARS) if said else intent(self._thought) or describe(calls),
                           "tools": [[name, None] for name, _args in calls]}
         self._thought = ""
         self._md.reset()
@@ -303,7 +314,7 @@ def replay(history, limit=40):
         elif role == "assistant" and calls:
             names = [str((c.get("function") or {}).get("name") or "?") for c in calls if isinstance(c, dict)]
             view = ChatView()
-            step = {"text": _tidy(text) if text and "\n" not in text else describe([(n, {}) for n in names]),
+            step = {"text": _tidy(text, SHORT_CHARS) if text and "\n" not in text else describe([(n, {}) for n in names]),
                     "tools": [[n, "ok"] for n in names]}
             out += ([""] if last != "step" else []) + [view._step_line(step)]
             last = "step"
