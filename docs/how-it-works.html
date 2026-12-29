@@ -32,7 +32,7 @@
   <main id="main">
     <p class="eyebrow">How it works</p>
 <h1>How it works</h1>
-<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/how-it-works.md"><code>docs/how-it-works.md</code></a> · last changed 2026-12-29 (a0e8f81)</p>
+<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/how-it-works.md"><code>docs/how-it-works.md</code></a> · last changed 2026-12-29 (05d50c6)</p>
 <h2 id="the-turn-loop">The turn loop</h2>
 <p>Each cycle is a turn loop:</p>
 <ol>
@@ -131,6 +131,7 @@ message_view.py       # The F4 view: the agent's last message over the whole scr
 transcript.py         # Session record, reprinted on terminal resize
 callbacks.py, ui.py   # UI callback interface and shared components
 theme.py, spinner.py  # Colors and spinner
+paint.py              # Highlighting of file contents, search hits, diffs, tool lines and markdown
 cancel.py             # Double-escape cancel handler
 escalation_policy.py  # When to consult the advisor
 phase_engine.py       # Phase machine for scaffolded agents
