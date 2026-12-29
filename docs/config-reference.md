@@ -406,7 +406,7 @@ A top-level boolean, default `false`. Separate from `command_guards`, an always-
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `live_input` | `true` | The interactive TUI's live-input mode: a line typed while a turn runs is delivered at the next turn boundary, a slash command typed then is held until the tool burst ends, and the session is reprinted on a terminal resize. `false` gives a plain prompt between turns. No effect under `-a` or `--no-tui`. |
+| `live_input` | `true` | The interactive TUI's live-input mode: a line typed while a turn runs is delivered at the next turn boundary, a slash command typed then runs at once, after the current step or when the agent is done, depending on the command ([Live input](cli.md)), and the session is reprinted on a terminal resize. `false` gives a plain prompt between turns. No effect under `-a` or `--no-tui`. |
 | `sudo_prompt` | `true` | When a command the agent runs calls `sudo`, ask for the password in the agent's own masked prompt, which shows what sudo will run and the command it is part of. The password goes to sudo only, never to the model or a log. An unanswered prompt is refused after 5 minutes. `false` (and any run with nobody at a terminal, such as a subagent) makes such a `sudo` fail at once. See [How it works](how-it-works.md#commands-that-need-sudo). |
 
 ## `log_dir` and `log_prefix`

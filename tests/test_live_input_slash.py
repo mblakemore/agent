@@ -13,7 +13,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import agent
+import commands
 import monitor_bus
+import pytest
 
 
 def setup_function(_f):
@@ -78,3 +80,28 @@ def test_drain_items_keeps_kinds_and_drain_flattens():
     assert monitor_bus.drain_items() == [("user", "typed"), ("monitor", "pinged")]
     monitor_bus.put_user("typed")
     assert monitor_bus.drain() == ["typed"]
+
+
+@pytest.mark.parametrize("line,when", [
+    ("/autoupdates restart on", "now"), ("/autoupdates", "now"), ("/context", "now"), ("/help", "now"),
+    ("/system be brief", "now"), ("/tools", "now"), ("/tools 5", "now"), ("/skill", "now"), ("/effort", "now"),
+    ("/nonsense", "now"), ("/effort high", "step"), ("/model main x", "step"), ("/model x", "step"),
+    ("/tools hide web_fetch", "step"), ("/skill review", "step"),
+    ("/model", "idle"), ("/model summary", "idle"), ("/clear", "idle"), ("/setup test", "idle"), ("/agent", "idle")])
+def test_when_a_command_may_run(line, when):
+    assert commands.timing(line) == when
+
+
+def test_one_that_waits_for_the_step_runs_at_the_boundary():
+    ran = []
+    agent._SLASH_HOLD["run"] = ran.append
+    try:
+        monitor_bus.put_user("/clear")
+        monitor_bus.put_user("/effort high")
+        hist = []
+        assert agent._drain_monitor_injections(hist) is False
+        assert ran == ["/effort high"] and hist == []
+        assert monitor_bus.get_blocking(timeout=1) == ("user", "/clear")     # still for the end
+        assert not monitor_bus.has_pending()
+    finally:
+        agent._SLASH_HOLD["run"] = None

@@ -185,7 +185,8 @@ _LIVE_EXIT_MARK = _live.EXIT_MARK
 # running: then a `/command` typed during a tool burst is held for it instead of being
 # handed to the model as text. Off, the blocking prompt handles its own slash lines and
 # nothing on the bus is a command.
-_SLASH_HOLD = {"active": False}
+# "run", when set, runs one that may take effect between two requests (commands.timing).
+_SLASH_HOLD = {"active": False, "run": None}
 
 
 def _drain_monitor_injections(conversation_history, framing=None):
@@ -201,7 +202,7 @@ def _drain_monitor_injections(conversation_history, framing=None):
     Two kinds of typed line are CONTROL, never model input, and are re-enqueued
     in order for the interactive main loop, which acts on them at the turn
     boundary: 'exit' (as `_LIVE_EXIT_MARK`) and, while the live-input consumer
-    runs, a slash command. Before this, `/model NAME` typed during a burst
+    runs, a slash command (one that may run between two requests runs here). Before this, `/model NAME` typed during a burst
     reached the model as conversation text and nothing was switched.
     """
     try:
@@ -212,7 +213,10 @@ def _drain_monitor_injections(conversation_history, framing=None):
     for kind, text in queued:
         if text == _LIVE_EXIT_MARK or (
                 kind == "user" and _SLASH_HOLD["active"] and text.lstrip().startswith("/")):
-            held.append(text)
+            if text != _LIVE_EXIT_MARK and _SLASH_HOLD.get("run") and _commands.timing(text) == "step":
+                _SLASH_HOLD["run"](text)
+            else:
+                held.append(text)
         else:
             items.append(text)
             (typed if kind == "user" else events).append(text)
@@ -4301,12 +4305,13 @@ class _Session:
             # live_input.py; this loop is the bus's single consumer.
             self._live_in = _live.LiveInput(self.tui_session, monitor_bus, self.log, recorder=self._recorder,
                                        cancel=cancel_request,
-                                       restart=lambda reason: _request_restart(by="command", reason=reason))
+                                       restart=lambda reason: _request_restart(by="command", reason=reason),
+                                       command=lambda line: _command_while_working(line))
 
-            def _dispatch_slash(_ui):
+            def _slash_ctx():
                 def _refresh_cb_log(new_log):
                     globals()["_cb_log"] = new_log
-                ctx = SimpleNamespace(
+                return SimpleNamespace(
                     conversation_history=self.conversation_history, summary_state=self.summary_state,
                     initial_files=self.initial_files, async_summarizer=self._async_summarizer, cb=_cb,
                     log=self.log, log_path=self.log_path, ctx_size=self.ctx_size, config=_config,
@@ -4318,6 +4323,29 @@ class _Session:
                     get_effort=_cfg.get_effort_for_role, set_effort=_cfg.set_effort_for_role,
                     render_context_bar=_render_context_bar,
                     refresh_cb_log=_refresh_cb_log, apply_setup=_apply_setup_updates, request_restart=_request_restart)
+
+            def _command_while_working(line):
+                """On the prompt's thread, with the agent at work: run it, or say when it will."""
+                when = _commands.timing(line)
+                if when == "now":
+                    self.log.info("command while working: %s", line.split()[0])
+                    return _commands.handle_command(line, _slash_ctx())
+                _emit("on_notice", "info", f"{line.split()[0]} runs " + (
+                    "after the current step" if when == "step"
+                    else "when the agent is done; press esc twice to stop it now"))
+                return False
+
+            def _command_between_steps(line):
+                """On the loop's thread, before the next request is built."""
+                self.log.info("command between steps: %s", line.split()[0])
+                try:
+                    _commands.handle_command(line, _slash_ctx())
+                except Exception as e:  # noqa: BLE001 - never the run's problem
+                    self.log.error("%s failed", line.split()[0], exc_info=True)
+                    _emit("on_error", f"{line.split()[0]} failed: {e}")
+
+            def _dispatch_slash(_ui):
+                ctx = _slash_ctx()
                 with self._live_in.borrowed_terminal():
                     handled = _commands.handle_command(_ui, ctx)
                 if handled:
@@ -4329,7 +4357,7 @@ class _Session:
                 return False
 
             set_tui_mode(True)   # input app owns the keyboard continuously
-            _SLASH_HOLD["active"] = True   # the consumer below dispatches slash lines
+            _SLASH_HOLD.update(active=True, run=_command_between_steps)   # the consumer below has the rest
             self._live_in.start()
             _sudo_prompt.BROKER.borrow = lambda: self._live_in.borrowed_terminal(tries=100)
             try:
@@ -4342,7 +4370,8 @@ class _Session:
                 # that takes the whole machine down rather than just this loop.
                 _bad_items = 0
                 _MAX_BAD_ITEMS = 10
-                self._run_resumed()
+                with self._live_in.working():
+                    self._run_resumed()
                 while not _RESTART["requested"]:
                     if _restart_for_update(cut=False):
                         break
@@ -4399,10 +4428,11 @@ class _Session:
                     # lifetime); here we only drop the toolbar's cancelling
                     # feedback segment before the new turn starts.
                     self.tui_session.clear_cancelling()
-                    run_agent_single(self.conversation_history, self.summary_state, self.initial_files, self.log,
-                                     self.gen["temperature"], self.gen["top_p"], self.gen["top_k"],
-                                     self.gen["presence_penalty"], self.max_tokens, self.ctx_size,
-                                     async_summarizer=self._async_summarizer)
+                    with self._live_in.working():
+                        run_agent_single(self.conversation_history, self.summary_state, self.initial_files, self.log,
+                                         self.gen["temperature"], self.gen["top_p"], self.gen["top_k"],
+                                         self.gen["presence_penalty"], self.max_tokens, self.ctx_size,
+                                         async_summarizer=self._async_summarizer)
             finally:
                 _sudo_prompt.BROKER.borrow = None
                 self._live_in.stop()
@@ -4415,7 +4445,7 @@ class _Session:
                     self._live_in.join(timeout=1.0)
                     if not self._live_in.alive:
                         break
-                _SLASH_HOLD["active"] = False
+                _SLASH_HOLD.update(active=False, run=None)
                 set_tui_mode(False)
                 if self._live_in.alive:
                     # Could not stop the app — best-effort scrub of the painted

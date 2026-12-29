@@ -94,6 +94,33 @@ def test_restart_stops_the_run_at_once_and_is_never_text():
     assert calls == ["new code", "cancel"]           # asked for before the run is told to stop
 
 
-def test_other_slash_lines_still_wait_for_the_boundary():
-    items = _run(["/restarting", "/verbose", EOFError()], restart=lambda r: 1 / 0)
+def _busy_run(lines, command):
+    bus = _Bus()
+    li = live_input.LiveInput(_Session(lines), bus, logging.getLogger("t"), command=command,
+                              patch_stdout=lambda raw: contextlib.nullcontext())
+    with li.working():
+        li.run()
+    assert not li.busy
+    return bus.items
+
+
+def test_a_command_typed_while_the_agent_works_does_not_wait_on_the_bus():
+    seen = []
+
+    def command(line):
+        seen.append(line)
+        return line == "/context"
+    items = _busy_run(["/context", "/clear", "hello", EOFError()], command)
+    assert seen == ["/context", "/clear"]                       # text is not a command
+    assert items == ["/clear", "hello", live_input.EXIT_MARK]   # what is not done yet waits
+
+
+def test_a_command_that_fails_does_not_end_the_prompt(capsys):
+    assert _busy_run(["/context", "next", EOFError()], lambda line: 1 / 0) == ["next", live_input.EXIT_MARK]
+    assert "/context failed" in capsys.readouterr().out
+
+
+def test_while_idle_the_loop_dispatches_them():
+    items = _run(["/restarting", "/verbose", EOFError()], restart=lambda r: 1 / 0,
+                 command=lambda line: 1 / 0)
     assert items == ["/restarting", "/verbose", live_input.EXIT_MARK]

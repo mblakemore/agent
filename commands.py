@@ -533,6 +533,30 @@ _COMMANDS: dict[str, Callable[[SimpleNamespace, str], None]] = {
 }
 
 
+def timing(line: str) -> str:
+    """When a command typed while the agent works may run:
+
+    "now"   on the prompt's own thread: it shows something or sets a value read later;
+    "step"  between two requests, on the loop's thread: it changes the model, the tools or
+            the skills, which must not happen under a request being built or streamed;
+    "idle"  when the agent is done: it needs the keyboard, or clears the history in use.
+    """
+    verb, _, rest = line.strip().partition(" ")
+    words = rest.split()
+    first = words[0].lower() if words else ""
+    if verb in ("/clear", "/setup", "/agent"):
+        return "idle"
+    if verb == "/model":
+        return "idle" if len(words) < 2 and first in ("", "main", "summary") else "step"
+    if verb == "/effort":
+        return "step" if words else "now"
+    if verb == "/tools":
+        return "step" if first in ("load", "core", "defer", "hide") else "now"
+    if verb == "/skill":
+        return "now" if first in ("", "list") else "step"
+    return "now"
+
+
 def handle_command(line: str, ctx: SimpleNamespace) -> bool:
     """Dispatch a slash command. Returns True iff the input was a command.
 
