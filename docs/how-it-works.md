@@ -111,6 +111,7 @@ message_view.py       # The F4 view: the agent's last message over the whole scr
 transcript.py         # Session record, reprinted on terminal resize
 callbacks.py, ui.py   # UI callback interface and shared components
 theme.py, spinner.py  # Colors and spinner
+paint.py              # Highlighting of file contents, search hits, diffs, tool lines and markdown
 cancel.py             # Double-escape cancel handler
 escalation_policy.py  # When to consult the advisor
 phase_engine.py       # Phase machine for scaffolded agents

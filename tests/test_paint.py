@@ -27,6 +27,7 @@ def esc(rgb):
 
 READ = '[a.py: lines 1-6 of 6]\n   1  import os\n   2  \n   3  def f(x):\n   4      """two\n   5      lines"""\n   6      return x + 1  # one'
 SEARCH = "[Searched '/w' (1 files, 1 matched, 1 results)]\n/w/src/a-b.py:4-     x = 1\n/w/src/a-b.py:5:     Return x"
+DIFF = "Edited 'a.py'.\n\nDiff:\n--- \n+++ \n@@ -10,3 +10,4 @@\n a = 1\n-b = 2\n+b = 5\n+    --x\n c = 3"
 CASES = [("read_file", {"path": "a.py"}, READ), ("read_file", {"path": "x.unknown"}, READ), ("read_file", {}, "Binary"),
          ("read_file", {"path": "a.py"}, READ[:70]), ("search_files", {"pattern": "return"}, SEARCH),
          ("search_files", {"pattern": "("}, SEARCH), ("list_files", {}, "src/\nsrc/a.py\nREADME.md\nx"),
@@ -44,7 +45,7 @@ def test_the_text_stays_the_same(colour, name, args, text):
 @pytest.mark.parametrize("name,args,text", CASES)
 def test_without_colour_nothing_is_added(monkeypatch, name, args, text):
     monkeypatch.setattr(theme, "_no_color", lambda: True)
-    assert P.result(name, args, text) == text and P.diff({"old_string": "a", "new_string": "b"}) == []
+    assert P.result(name, args, text) == text and P.change(DIFF, {}) is None
     assert P.Markdown().line("# **x** `y`") == "# **x** `y`"
     assert P.call("f", [("a", "1")], "a=1") == "  → f(a=1)"
 
@@ -66,12 +67,36 @@ def test_an_escape_code_in_the_output_is_left_alone(colour):
     assert P.result("read_file", {"path": "a.py"}, "\x1b[31mx") == "\x1b[31mx"
 
 
-def test_a_diff_has_only_what_changed(colour):
-    args = {"path": "a.py", "old_string": "a = 1\nb = 2\nc = 3", "new_string": "a = 1\nb = 5\nc = 3"}
-    assert [theme.strip_ansi(x) for x in P.diff(args)] == ["- b = 2", "+ b = 5"]
-    long = P.diff({"old_string": "x", "new_string": "\n".join(map(str, range(40)))})
-    assert len(long) == P.DIFF_LINES and "more changed lines" in long[-1]
-    assert P.diff({"old_string": None}) == [] and P.diff("x") == []
+def test_a_change_shows_its_lines_with_their_numbers(colour):
+    rows = theme.strip_ansi(P.change(DIFF, {"path": "a.py"})).split("\n")
+    assert rows == ["Edited 'a.py'.", "  11 - b = 2", "  11 + b = 5", "  12 +     --x"]
+    many = "Wrote 'x'\n\nDiff:\n--- \n+++ \n@@ -0,0 +1,40 @@\n" + "\n".join(f"+{i}" for i in range(40))
+    short = P.change(many, {}).split("\n")
+    assert len(short) == 1 + P.DIFF_LINES and "29 more changed lines" in short[-1]
+    assert len(P.change(many, {}, None).split("\n")) == 41 and P.change("Wrote 'x'", {}) is None
+
+
+def test_the_tools_own_diff_is_plain_and_has_no_doubled_lines(colour):
+    from tools.file import _get_diff
+    got = _get_diff("a\nb\nc\n", "a\nB\nc\n")
+    assert "\x1b" not in got and got.split("\n")[2:] == ["@@ -1,3 +1,3 @@", " a", "-b", "+B", " c"]
+    assert theme.strip_ansi(P.change("Edited\n\nDiff:\n" + got, None)).split("\n")[1:] == ["   2 - b", "   2 + B"]
+
+
+def test_search_hits_are_named_from_the_agents_folder(colour, monkeypatch):
+    monkeypatch.chdir("/tmp")
+    assert P.shorten("search_files", "/tmp/a.py:1: x\n/tmpx/b:1: y") == "a.py:1: x\n/tmpx/b:1: y"
+    assert P.shorten("exec_command", "/tmp/a") == "/tmp/a"
+
+
+def test_results_sit_under_their_call_in_whole_lines(colour, capsys):
+    cb = callbacks.TerminalCallbacks()
+    cb.on_tool_result("list_files", {}, "a.py\nb.py", False)
+    assert shown(capsys) == ["    Result: a.py", "    b.py"]
+    cb.on_tool_result("web_fetch", {}, "\n".join(["word " * 5] * 40), False)
+    rows = shown(capsys)
+    assert all(r.strip().endswith("word") for r in rows[:-1])
+    assert int(re.search(r"truncated (\d+)", rows[-1]).group(1)) == 40 * 26 - 1 - (len(rows) - 1) * 26 + 1
 
 
 def test_markdown(colour):

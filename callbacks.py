@@ -450,27 +450,37 @@ class TerminalCallbacks(NullCallbacks):
                 self._print(f"    {end}")
             return
 
-        if self.verbose or len(result) <= self.compact_limit:
+        changed = None if is_error else paint.change(result, args, None if self.verbose else paint.DIFF_LINES)
+        if not is_error:
+            result = paint.shorten(name, result)
+        if changed is not None:
+            display = changed
+        elif self.verbose or len(result) <= self.compact_limit:
             display = result if is_error else paint.result(name, args, result)
         else:
-            head = result[: self.compact_limit]
-            if not is_error:
-                head = paint.result(name, args, head)
-            display = head + theme.dim(
-                f"\n    … [truncated {len(result) - self.compact_limit} chars — /verbose for full]"
+            head = head_shown = result[: self.compact_limit]
+            cut = len(head)
+            if not is_error and not theme._no_color():
+                if "\n" in head[self.compact_limit // 2:]:
+                    head = head[:head.rindex("\n")]         # whole lines
+                cut, head_shown = len(head), paint.result(name, args, head)
+            display = head_shown + theme.dim(
+                f"\n    … [truncated {len(result) - cut} chars — /verbose for full]"
             )
 
         color = theme.ERR if is_error else None
         label = "Result:" if color else theme.c(paint.SLATE, "Result:")
         text = f"    {label} {theme.c(color, display) if color else display}"
-        if name == "edit_file" and not is_error:
-            text += "".join("\n      " + row for row in paint.diff(args))
         if not self.verbose:
             # Compact mode: fit each physical line to the terminal width so a
             # single long line (minified JSON, one-line command output) can't
             # dominate the screen. Verbose mode wraps naturally — the operator
             # asked for everything.
-            text = "\n".join(self._fit_line(ln) for ln in text.split("\n"))
+            rows = text.split("\n")
+            if not theme._no_color() and name != "read_file":
+                # Under their call; read_file's rows have their line numbers there already.
+                rows = rows[:1] + [ln if ln.startswith("    ") else "    " + ln for ln in rows[1:]]
+            text = "\n".join(self._fit_line(ln) for ln in rows)
         self._print(text)
 
     def on_tool_skip(self, name: str, count: int) -> None:

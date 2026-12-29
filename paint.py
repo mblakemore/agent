@@ -5,7 +5,6 @@ Only the look changes. Without colour (NO_COLOR, a pipe) every function gives it
 a line that already carries escape codes is left alone. The one thing taken out is markdown's
 `**` and leading `#`, which the bold and the colour replace.
 """
-import difflib
 import functools
 import os
 import re
@@ -154,6 +153,15 @@ def _read(lines, args):
             for line, m in zip(lines, rows)]
 
 
+def shorten(name, text):
+    """search_files names every hit by its full path; the part everybody knows, the folder the
+    agent runs in, is left out on the screen."""
+    if name != "search_files" or not on():
+        return text
+    here = os.path.join(os.getcwd(), "")
+    return "\n".join(line[len(here):] if line.startswith(here) else line for line in text.split("\n"))
+
+
 def _search(lines, args):
     """search_files: file, line number, the code, and the match itself in bold pink."""
     try:
@@ -221,24 +229,45 @@ def result(name, args, text):
     return text
 
 
-def diff(args):
-    """edit_file's change as `-`/`+` lines, at most DIFF_LINES of them; [] without colour."""
-    if not on() or not isinstance(args, dict):
-        return []
-    old, new = args.get("old_string"), args.get("new_string")
-    if not isinstance(old, str) or not isinstance(new, str) or "\x1b" in old + new:
-        return []
-    lexer = lexer_for(args.get("path"))
-    a, b = old.split("\n"), new.split("\n")
-    after = code(new, lexer).split("\n")
+_HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def change(text, args, limit=DIFF_LINES):
+    """The result of a tool that changed a file: what it did, then the changed lines with their
+    numbers and `-`/`+`, at most ``limit`` of them (None: all). None when it has no diff."""
+    head, found, diff = text.partition("\n\nDiff:\n")
+    if not found or not on() or "\x1b" in text:
+        return None
+    rows, old, new = [], 0, 0           # (number, sign, line)
+    for line in diff.split("\n"):
+        m = _HUNK.match(line)
+        if m:
+            old, new = int(m.group(1)), int(m.group(2))
+        elif not old and not new:
+            continue                    # the --- and +++ lines
+        elif line.startswith("-"):
+            rows.append((old, "-", line[1:]))
+            old += 1
+        elif line.startswith("+"):
+            rows.append((new, "+", line[1:]))
+            new += 1
+        else:
+            rows.append((new, " ", line[1:]))
+            old, new = old + 1, new + 1
+    # The new side is coloured in one piece, so a string over several lines keeps its colour.
+    after = iter(code("\n".join(r[2] for r in rows if r[1] != "-"),
+                      lexer_for(args.get("path") if isinstance(args, dict) else "")).split("\n"))
     out = []
-    for op, a0, a1, b0, b1 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
-        if op != "equal":
-            out += [theme.c(theme.ERR, "- " + line) for line in a[a0:a1]]
-            out += [theme.c(theme.GOOD, "+ ") + line for line in after[b0:b1]]
-    if len(out) > DIFF_LINES:
-        out = out[:DIFF_LINES - 1] + [theme.c(SLATE, f"… {len(out) - DIFF_LINES + 1} more changed lines")]
-    return out
+    for number, sign, line in rows:
+        shown = line if sign == "-" else next(after, line)
+        if sign == " ":
+            continue
+        rgb = theme.ERR if sign == "-" else theme.GOOD
+        out.append(f"{theme.c(SLATE, f'{number:>4}')} {theme.c(rgb, sign, bold=True)} "
+                   + (theme.c(rgb, shown) if sign == "-" else shown))
+    if limit and len(out) > limit:
+        out = out[:limit - 1] + [theme.c(SLATE, f"     … {len(out) - limit + 1} more changed lines")]
+    return "\n".join([head] + out)
 
 
 # ── the agent's markdown ────────────────────────────────────────────────
