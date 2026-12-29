@@ -153,7 +153,7 @@ class LiveInput:
                                 print(f"{verb} failed: {e}")
                                 continue
                         if self.busy and not line.startswith("/"):
-                            self.session.waiting += 1       # said under the spinner until it is read
+                            self.session.waiting = getattr(self.session, "waiting", 0) + 1    # said under the spinner until it is read
                         self.bus.put_user(line)
         except Exception as e:  # never let the input thread die silently
             self.log.error("live-input thread crashed: %s", e)

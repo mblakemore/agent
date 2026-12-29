@@ -316,6 +316,8 @@ def replay(history, limit=40):
     for m in list(history)[-limit:]:
         role, text, calls = m.get("role"), m.get("content"), m.get("tool_calls") or []
         text = theme.strip_ansi(text).strip() if isinstance(text, str) else ""
+        if role == "user" and "[The user typed this while" in text:     # typed mid-task: without the note
+            text = text.split("[The user typed this while", 1)[1].partition("]")[2].strip()
         if role == "user" and text and not text.startswith(("[", "SYSTEM", "<")):
             text = text.split("\n[SYSTEM CONTEXT", 1)[0].strip()
             text = text if len(text) <= 600 else text[:600] + "…"

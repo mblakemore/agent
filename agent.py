@@ -172,6 +172,14 @@ _BTW_FRAMING = (
     "your next natural stopping point.]"
 )
 
+# A line the user typed meanwhile is not a background note: they wait for an answer. With the
+# note's wording Qwen4 kept the answer in its thinking 3 times in 9, with this one never.
+_TYPED_FRAMING = (
+    "[The user typed this while you were working and is waiting for a reply. Start your next "
+    "message with the reply, as text the user can read (thinking is not shown to them), and go "
+    "on with the task in the same message, unless this changes or stops it.]"
+)
+
 # Control sentinel for the live-input thread's exit path. Module-level (not
 # local to run_agent_interactive) because the mid-burst drain below must
 # recognize it: an 'exit' typed while a turn is streaming lands on the same
@@ -191,7 +199,7 @@ _SLASH_HOLD = {"active": False, "run": None}
 
 def _drain_monitor_injections(conversation_history, framing=None):
     """Append any queued monitor output to conversation_history as a single
-    user turn (optionally framed as a background note).
+    user turn (with `framing`, events are framed by it and typed lines by _TYPED_FRAMING).
 
     Returns True if it injected anything (the caller resets its turn-complete
     counters / continues), False if the queue was empty (the caller falls
@@ -226,7 +234,7 @@ def _drain_monitor_injections(conversation_history, framing=None):
         return False
     body = "\n\n".join(items)
     if framing:
-        body = framing + "\n\n" + body
+        body = "\n\n".join(([framing] + events if events else []) + ([_TYPED_FRAMING] + typed if typed else []))
     # Recall prefetch (recall.prefetch): lines from the agent's own stores that bear on
     # what was typed or what a bus item says, at the tail of the turn. "" when off,
     # when nothing clears its bar, or when it would take longer than its budget.

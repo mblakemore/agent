@@ -186,6 +186,21 @@ def test_a_line_typed_while_it_works_is_heard_when_it_is_delivered(monkeypatch):
         assert agent._drain_monitor_injections([]) and said == heard
 
 
+def test_a_line_typed_mid_task_asks_for_an_answer_and_an_event_does_not(monkeypatch):
+    import agent
+
+    def body(*items):
+        history = []
+        monkeypatch.setattr(agent.monitor_bus, "drain_items", lambda: list(items))
+        agent._drain_monitor_injections(history, framing=agent._BTW_FRAMING)
+        return history[0]["content"]
+    assert body(("user", "how far?")) == agent._TYPED_FRAMING + "\n\nhow far?"
+    assert body(("event", "job done")) == agent._BTW_FRAMING + "\n\njob done"
+    both = body(("user", "how far?"), ("event", "job done"))
+    assert both == f"{agent._BTW_FRAMING}\n\njob done\n\n{agent._TYPED_FRAMING}\n\nhow far?"
+    assert C.replay([{"role": "user", "content": both}]).split() == ["You:", "how", "far?"]
+
+
 def test_a_message_that_waits_is_shown_until_it_is_read(screen):
     screen.on()
     import live_input
