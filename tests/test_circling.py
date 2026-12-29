@@ -45,20 +45,73 @@ def test_a_write_starts_over():
     assert not drive(c, 11, start=12) and drive(c, 1, start=23)
 
 
+NOTES = ("write_file", {"path": "go-addon/NOTES.md"})
+WIRE = run("sed -n '1,80p' pkg/wire.go")
+
+
+def warned(patience_used=0):
+    c = C.Circling()
+    assert drive(c, 12)
+    drive(c, patience_used, start=12)
+    return c
+
+
+def test_reading_on_after_the_note_closes_those_files():
+    c = warned(5)
+    assert c.refuse(*WIRE) is None
+    drive(c, 1, start=17)
+    assert c.refuse(*WIRE) == ["wire.go"]
+    assert c.refuse(*run("grep -n Op pkg/*.go")) == ["wire.go"] == c.refuse(*run("grep -rn Op --include='*.go' ."))
+    assert c.refuse("read_file", {"path": "pkg/wire.go"}) and "CHECK" in C.refusal(["wire.go"])
+    for ok in (run("cat other.go"), run("cat NOTES.md"), run("go build ./..."), run("sed -i s/a/b/ pkg/wire.go"), run("ls *")):
+        assert c.refuse(*ok) is None
+
+
+@pytest.mark.parametrize("notes", [NOTES, run("cat >> NOTES.md <<'EOF'\na > b\nEOF")])
+def test_notes_alone_do_not_open_them_and_work_does(notes):
+    c = warned(3)
+    assert c.note(16, 4, [notes]) is None
+    drive(c, 3, start=16)
+    assert c.refuse(*WIRE)
+    assert c.note(20, 5, [("write_file", {"path": "main.go"})]) is None
+    assert c.refuse(*WIRE) is None
+
+
+def test_it_gives_in_at_the_end():
+    c = warned(6)
+    assert all(c.refuse(*WIRE) for _ in range(C.REFUSALS)) and c.refuse(*WIRE) is None and c.refuse(*WIRE) is None
+
+
+def test_the_user_saying_something_gives_it_time():
+    c = warned(6)
+    c.heard()
+    assert c.refuse(*WIRE) is None
+    drive(c, 12, start=18)
+    assert c.refuse(*WIRE)
+    fresh = C.Circling()
+    fresh.heard()
+    assert fresh.ignored is None
+
+
+def test_its_own_notes_are_for_reading_again():
+    assert C.files(*run("cat go-addon/NOTES.md notes_docs.md annotate.py")) == {"annotate.py"}
+    assert not C.writes(*run("mkdir -p out"))
+
+
 def test_off():
     assert not drive(C.Circling(0), 50)
 
 
 @pytest.mark.parametrize("cmd", [
     "cat > main.go <<'EOF'\npackage main\nEOF", "echo hi >> NOTES.md", "sed -i 's/a/b/' x.py", "go build ./... 2>&1 | tail",
-    "tee x.txt", "cd a && make", "python3 -c \"open('x','w').write('1')\"", "git commit -m x", "cp a b"])
+    "tee x.txt", "cd a && make", "python3 -c \"open('x','w').write('1')\"", "git commit -m x", "cp a b", "cat > /tmp/x.py <<EOF\nprint(1)\nEOF"])
 def test_what_counts_as_writing(cmd):
     assert C.writes(*run(cmd))
 
 
 @pytest.mark.parametrize("cmd", [
     "grep -rn 'a -> b' src 2>/dev/null", "cat x.go 2>&1 | head", "grep '=> foo' a.js", "find . -name '*.go' > /dev/null",
-    "sed -n '10,20p' x.go", "awk '$1 > 5' t.txt", "ls -la"])
+    "sed -n '10,20p' x.go", "sed -n 1,9p a.py > /tmp/a.txt; cat /tmp/a.txt", "cat a.py | tee /tmp/b | head", "awk '$1 > 5' t.txt", "ls -la"])
 def test_what_does_not(cmd):
     assert not C.writes(*run(cmd))
 

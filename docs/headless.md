@@ -105,7 +105,10 @@ resets the window.
 sources do not fit the context, read, summarized away and read again with another line range or
 another `grep`, so that no two calls are alike. After that many turns without a write, with two or
 more files read again since a summary, the model is told to copy what it knows into a notes file
-and to write the first piece of the work.
+and to write the first piece of the work. When it goes on reading (or only writes notes) for half
+as many turns more, reads of those files are refused until it writes something else:
+`cycle.circling_block`, on by default, lifted after 10 refusals. Turn it off for a job that is
+all reading.
 
 ## Capability refusals end the run, bounded
 

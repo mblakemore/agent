@@ -415,6 +415,7 @@ def test_a_cancelled_tool_stops_its_spinner(monkeypatch):
     monkeypatch.setattr(theme, "_no_color", lambda: False)
     run = mock.Mock(func_name="exec_command", func_args={"command": "sleep 9"}, raw_args="{}", tool_id="1", _call_idx_counter=0)
     run._dedup_hit.return_value = False
+    run._circling_refused.return_value = False
     run._gate_and_execute.side_effect = agent.CancelledError()
     with pytest.raises(agent.CancelledError):
         agent._Run._dispatch_parsed_call(run)

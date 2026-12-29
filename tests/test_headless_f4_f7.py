@@ -230,3 +230,30 @@ class TestCirclingLoop:
             run_agent_single([{"role": "user", "content": "x"}], state, [], MagicMock())
         notes = [s for s in _notice_texts(mock_llm) if "going in circles" in s]
         assert len(notes) == 1 and "a.py, b.py" in notes[0]
+
+    @pytest.mark.parametrize("block", [True, False])
+    @patch("agent._emit")
+    @patch("agent._llm_request")
+    def test_when_the_note_changes_nothing_the_files_are_closed_until_a_write(self, mock_llm, _emit, cycle_cfg, block):
+        cycle_cfg.update(circling_turns=4, circling_block=block)
+        state, ran = {"text": "", "up_to": 0}, []
+
+        def read(**kw):
+            state["up_to"] += 1
+            ran.append(kw["path"])
+            return "contents"
+
+        write = {"index": 0, "id": "w", "function": {"name": "write_file", "arguments": '{"path": "main.go", "content": "x"}'}}
+
+        def part(i, f):         # never the same call twice, never further on in the file
+            args = json.dumps({"path": f"/p/{f}.py", "start_line": 500 - 20 * i})
+            return _resp(tool_calls=[{"index": 0, "id": f"r{i}", "function": {"name": "read_file", "arguments": args}}])
+
+        mock_llm.side_effect = [part(i, "ab"[i % 2]) for i in range(1, 9)] + [_resp(tool_calls=[write]), part(9, "a"), _resp(content="final")]
+        history = [{"role": "user", "content": "x"}]
+        with patch("agent._NUDGE_ENABLED", False), \
+             patch.dict("agent.MAP_FN", {"read_file": read, "write_file": lambda **kw: "ok"}):
+            run_agent_single(history, state, [], MagicMock())
+        refused = [m for m in history if m["role"] == "tool" and m["content"].startswith("[NOT RUN: you have read")]
+        assert len(refused) + len(ran) == 9 and bool(refused) == block and ran[-1] == "/p/a.py"
+        assert len([m for m in history if m["role"] == "tool"]) == 10        # every call is answered

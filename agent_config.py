@@ -177,6 +177,9 @@ DEFAULTS = {
         # Turns without writing anything, while the same files are read again after summaries, before
         # the model is told to write its findings down and start. 0 = off.
         "circling_turns": 12,
+        # When it goes on after that note, refuse the files it keeps reading until it writes
+        # something other than notes. false = only say so.
+        "circling_block": True,
     },
     # F3: per-result spill cap. A tool result (or an inbound prompt/message, F3a) over this many
     # chars is written to .agent/spill/ and replaced by a reference + excerpt; 0 = legacy

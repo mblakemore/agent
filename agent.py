@@ -5950,6 +5950,8 @@ class _Run:
         if monitor_bus.has_pending() and not _has_pending_tool_calls(self.conversation_history):
             if _drain_monitor_injections(self.conversation_history, framing=_BTW_FRAMING):
                 self.log.debug("mid-burst monitor injection delivered at turn %d", self.turn)
+                if self.conversation_history[-1].get("_typed"):
+                    self._circling.heard()
                 # A user message interrupted the output run — the next text the
                 # agent streams starts a new run and re-earns its header.
                 self._agent_header_owed = True
@@ -6954,6 +6956,8 @@ class _Run:
             if _drain_monitor_injections(self.conversation_history):
                 self._consecutive_text_only = 0
                 self._recent_text_hashes.clear()
+                if self.conversation_history[-1].get("_typed"):
+                    self._circling.heard()
                 self.log.debug("monitor injection consumed at turn-complete; continuing")
                 return _NEXT
             # A headless run ends at its final answer, and background subagents and exec
@@ -7560,7 +7564,7 @@ class _Run:
         # PERCEIVE-boilerplate pattern two independent field audits
         # flagged as the #1 friction source.
         self._call_idx_counter += 1
-        if self._dedup_hit():
+        if self._dedup_hit() or self._circling_refused():
             return None
         # Track think tool usage for CICD phase-gate enforcement
         if self.func_name == "think":
@@ -7872,6 +7876,23 @@ class _Run:
                     self._patch_telemetry["dedup"] += 1
                     return True
         return False
+
+    def _circling_refused(self):
+        """After a circling note that changed nothing, a read of the same files again is answered
+        with "write first" (cycle.circling_block), if the agent has a tool to write with."""
+        if (_config.get("cycle") or {}).get("circling_block", True) is False or not isinstance(self.func_args, dict):
+            return False
+        if not any((t.get("function") or {}).get("name") in ("write_file", "edit_file", "file") for t in self._session_tools):
+            return False
+        hit = self._circling.refuse(self.func_name, self.func_args)
+        if not hit:
+            return False
+        self.conversation_history.append({"role": "tool", "tool_call_id": self.tool_id, "name": self.func_name,
+                                          "content": _circling.refusal(hit)})
+        self.log.warning("circling: not read again until something is written: %s", ", ".join(hit))
+        telemetry.record_patch_event("circling_block", kind="fired")
+        step_trace.call(self.func_name, self.func_args, "", self.turn, how="refused")
+        return True
 
     def _gate_and_execute(self):
         """The gates (grace, phase, success check, CICD, unknown or unloaded tool), then the
