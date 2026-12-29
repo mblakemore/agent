@@ -93,7 +93,7 @@ def test_what_the_harness_put_in_is_not_the_user(monkeypatch):
 
 def test_the_model_sees_the_lines_but_not_as_summary_text():
     p = S.build_summary_prompt(S.join_said("GOAL: g", ["do x"]), [typed("do y")])
-    assert "> do x\n> do y" in p and S._SAID not in p
+    assert "1. (earlier) do x\n2. (NEW) do y\n" in p and S._SAID not in p
 
 
 def test_cutting_a_summary_leaves_the_users_lines(monkeypatch):
@@ -109,3 +109,26 @@ def test_the_background_summary_keeps_them_too(monkeypatch):
     assert a.kick(S.join_said("old", ["do x"]), [typed("do y")], 1)
     a._thread.join(5)
     assert S.split_said(a._pending_result) == ("GOAL: g", ["do x", "do y"])
+
+
+def test_finished_orders_go_and_new_ones_stay(monkeypatch):
+    old = S.join_said("GOAL: g", ["write main.go", "never push"])
+    text = summarized(monkeypatch, old, [typed("now the home screen")], reply="GOAL: g\nNEXT: n\n**USER DONE:** 1, 3")
+    assert S.split_said(text) == ("GOAL: g\nNEXT: n", ["never push", "now the home screen"]) and "USER DONE" not in text
+    text = summarized(monkeypatch, text, [tool("x")], reply="GOAL: g\n- USER DONE: 1, 2, 9")
+    assert S.split_said(text) == ("GOAL: g", ["never push"])       # a rule is not finished, whatever the model says
+
+
+@pytest.mark.parametrize("reply", ["GOAL: g", "GOAL: g\nUSER DONE: none"])
+def test_nothing_goes_unless_named(monkeypatch, reply):
+    assert S.split_said(summarized(monkeypatch, S.join_said("old", ["do x"]), [tool("x")], reply)) == ("GOAL: g", ["do x"])
+
+
+def test_a_failed_summary_keeps_every_line(monkeypatch):
+    old = S.join_said("GOAL: g", ["do x"])
+    assert summarized(monkeypatch, old, [tool("x")], reply=old) == old
+
+
+def test_lines_under_the_older_heading_are_still_read():
+    old = "GOAL: g\n\nWHAT THE USER SAID while this was going on, word for word, newest last. Whatever:\n> do x\n> do y"
+    assert S.split_said(old) == ("GOAL: g", ["do x", "do y"])

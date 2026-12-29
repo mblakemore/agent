@@ -306,14 +306,21 @@ def shrink_summary(text):
 # Kept word for word behind the summary, by code: a model that condenses drops them ("write what
 # you have, you'll never get it all in context" was in none of the summaries that followed).
 
-_SAID = "WHAT THE USER SAID while this was going on, word for word, newest last. The newest one that " \
-        "still applies overrides NEXT; what is already done or answered needs nothing:"
+# An order stays there after it is carried out, so the summarizer names the finished ones and they
+# go: one agent was sent back to write the first version of a program it had long deployed.
+
+_SAID_HEAD = "WHAT THE USER SAID"
+_SAID = _SAID_HEAD + " so far, word for word, newest last. STATE and NEXT above take it into account and say where " \
+        "the work stands now. An order below that is already carried out is finished: do not do it again:"
+# A rule is never finished; asked, a model called "never reboot it while someone uses it" done every time.
+_RULE_RE = re.compile(r"\b(?:never|always|do not|don['’]?t|avoid|from now on|whenever|every time|each time)\b", re.I)
+_DONE_RE = re.compile(r"^\W*USER DONE\b\W*(.*)$", re.M)
 _SAID_MAX, _SAID_CHARS = 5, 500
 
 
 def split_said(text):
     """(the summary, the user's lines) of a stored summary."""
-    body, mark, tail = (text or "").partition(_SAID)
+    body, mark, tail = (text or "").partition("\n" + _SAID_HEAD)     # any wording: a checkpoint may be older
     if not mark:
         return text or "", []
     return body.rstrip(), [line[2:] for line in tail.splitlines() if line.startswith("> ")]
@@ -336,6 +343,20 @@ def _typed_in(messages):
 def _said_after(old_summary, messages):
     said = split_said(old_summary)[1] + _typed_in(messages)
     return [line for i, line in enumerate(said) if line not in said[i + 1:]][-_SAID_MAX:]
+
+
+def _take_done(summary):
+    """(the summary without its "USER DONE: 1, 3" line, the numbers on it)."""
+    found = _DONE_RE.findall(summary)
+    return _DONE_RE.sub("", summary).rstrip() if found else summary, {int(n) for n in re.findall(r"\d+", " ".join(found))}
+
+
+def with_said(summary, done, old_summary, messages):
+    """The new summary with the user's lines, less the ones marked finished. A line said since the
+    last summary always stays, as its work has hardly begun, and so does a rule, whatever the model says."""
+    new = _typed_in(messages)
+    said = [line for i, line in enumerate(_said_after(old_summary, messages), 1) if i not in done or line in new or _RULE_RE.search(line)]
+    return join_said(split_said(summary)[0], said)
 
 
 def _phase(name, **info):
@@ -426,7 +447,7 @@ def build_summary_prompt(old_summary, new_messages):
     structure_instruction = (
         f"Write a CONCISE summary of at most {_budget} characters with these sections:\n"
         "GOAL: One line — the objective.\n"
-        "NEXT: The single next action. When the user has said what to do, that is it.\n"
+        "NEXT: The single next action, going on from where the work stands now.\n"
         "STATE: Current state in 1-2 sentences, from the newest messages.\n"
         "FACTS: What the next steps need and would otherwise have to be looked up again, the most needed "
         "first: signatures, struct and field names, message formats, constants, paths, commands that worked. COPY "
@@ -471,8 +492,14 @@ def build_summary_prompt(old_summary, new_messages):
             + "\n".join(f"- {f}" for f in cicd_facts)
         )
     if _said:
-        structure_instruction += ("\n\nThe user's latest messages (they are kept beside the summary, do not repeat "
-                                  "them; NEXT and STATE must agree with them):\n" + "\n".join(f"> {line}" for line in _said))
+        _new = _typed_in(new_messages)
+        structure_instruction += (
+            "\n\nThe user's messages, oldest first (they are kept beside the summary, do not repeat them):\n"
+            + "\n".join(f"{i}. ({'NEW' if line in _new else 'earlier'}) {line}" for i, line in enumerate(_said, 1))
+            + "\nA NEW message decides NEXT if it asks for something. An earlier one was acted on already: never make "
+            "NEXT an order whose work STATE, DONE or the transcript shows as carried out. End with one line "
+            "\"USER DONE: \" and the numbers of the messages that are finished, answered or overtaken by later work "
+            "or a later message (\"USER DONE: none\" if there are none). Rules that go on applying are not finished.")
     # A skill loaded among these messages leaves the window with them: the summary
     # says it was loaded, so the model knows it once had those instructions.
     _skill_names = _skills.skills_in(new_messages)
@@ -766,8 +793,9 @@ class AsyncSummarizer:
                         model=self._config["llm"]["model"],
                     )
                 self._log.info("ASYNC SUMMARY: %s", result)
+                result, done = _take_done(result)
                 result = condense_summary(result, self._log, quiet=True)   # here, never on the main thread
-                result = join_said(split_said(result)[0], _said_after(old_summary_text, msgs))
+                result = with_said(result, done, old_summary_text, msgs)
                 step_trace.text("summary", result)
                 with self._lock:
                     self._pending_result = result
@@ -871,8 +899,9 @@ def maybe_resummarize(conversation_history, summary_state, oldest_idx, log, forc
     try:
         with spinner.busy("summarizing"):
             summary = generate_summary(summary_state["text"], new_messages, log)
+            summary, done = _take_done(summary)
             summary = condense_summary(summary, log, hooks=False)
-        summary_state["text"] = join_said(split_said(summary)[0], _said_after(summary_state["text"], new_messages))
+        summary_state["text"] = with_said(summary, done, summary_state["text"], new_messages)
         step_trace.text("summary", summary_state["text"])
         ok = True
     finally:
