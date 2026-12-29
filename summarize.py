@@ -39,16 +39,18 @@ DEPS = {
     "prompt_caching_backend": lambda: None,
     "cicd_facts": lambda: (None, None, None, None, None),   # worktree, edited files, issue, PR, branch
     "phase": lambda *a, **k: None,              # phase hooks (summary_start/summary_end); never raises
+    "n_ctx": lambda: 0,                         # the main server's context in tokens, 0 = unknown
     "turn_id": lambda: "",                      # the id of the turn running now, "" between turns
 }
 SUMMARY_THRESHOLD = 5       # messages out of the window before a summary is due
 SUMMARY_MAX_CHARS = 4000    # a longer summary is condensed
+SUMMARY_FACTS_CHARS = 0     # more room, for the FACTS section
 SHRINK_FLOOR_CHARS = 1200   # shrink_summary leaves a shorter one alone
 
 
-def configure(threshold=None, max_chars=None, **deps):
+def configure(threshold=None, max_chars=None, facts_chars=None, **deps):
     """Set the knobs and the environment (any DEPS key)."""
-    global SUMMARY_THRESHOLD, SUMMARY_MAX_CHARS
+    global SUMMARY_THRESHOLD, SUMMARY_MAX_CHARS, SUMMARY_FACTS_CHARS
     unknown = set(deps) - set(DEPS)
     if unknown:
         raise TypeError("unknown summarize deps: %s" % ", ".join(sorted(unknown)))
@@ -57,6 +59,13 @@ def configure(threshold=None, max_chars=None, **deps):
         SUMMARY_THRESHOLD = threshold
     if max_chars is not None:
         SUMMARY_MAX_CHARS = max_chars
+    if facts_chars is not None:
+        SUMMARY_FACTS_CHARS = max(0, int(facts_chars))
+
+
+def summary_limit():
+    """The most characters the running summary may have (without the user's own lines)."""
+    return SUMMARY_MAX_CHARS + SUMMARY_FACTS_CHARS
 
 
 # ── Config readers ────────────────────────────────────────────────────
@@ -107,6 +116,35 @@ def summary_ahead_frac():
 
 # ── The summary request ───────────────────────────────────────────────
 
+def _input_chars():
+    """How many characters of tool results one summary request may carry. The summary can only
+    keep what it is shown: at 500 characters a result it was told that a file of definitions
+    had been read and never saw one, so the agent read the file again after every summary."""
+    config = DEPS["config"]()
+    given = (config.get("context") or {}).get("summary_input_chars", "auto")
+    if isinstance(given, int) and not isinstance(given, bool):
+        return max(0, given)
+    main, summary = DEPS["main_backend"](), DEPS["summary_backend"]()
+    if getattr(summary, "kind", None) == "llamacpp":
+        if any(getattr(main, k, None) != getattr(summary, k, None) for k in ("kind", "base_url")):
+            return 0            # a small model of its own, on a CPU perhaps: its size is not known here
+        tokens = DEPS["n_ctx"]() or (config.get("context") or {}).get("ctx_size") or 0
+        return min(40000, int(tokens * 0.3 * 3))        # 3 characters a token, code and paths
+    return 40000 if summary is not None else 0
+
+
+def _result_cap(sizes, budget, least=500, most=8000):
+    """The length at which tool results are cut so that all of them fit the budget: the short
+    ones stay whole and the long ones share what is left."""
+    left = budget
+    for n, size in enumerate(sorted(sizes)):
+        share = left // (len(sizes) - n)
+        if size > share:
+            return max(least, min(most, share))
+        left -= size
+    return most
+
+
 def format_for_summary(messages):
     """Format messages into a readable transcript for the summarizer.
 
@@ -114,6 +152,7 @@ def format_for_summary(messages):
     since errors are critical for avoiding repeated failed approaches.
     """
     parts = []
+    cap = _result_cap([len(m.get("content") or "") for m in messages if m["role"] == "tool"], _input_chars())
     for m in messages:
         role = m["role"].upper()
         if role == "TOOL":
@@ -121,9 +160,11 @@ def format_for_summary(messages):
             content = m.get("content", "")
             # Preserve error messages fully (up to 800 chars) — they're critical context
             is_error = content.startswith("Error") or "Error:" in content[:50]
-            max_len = 800 if is_error else 500
+            max_len = max(cap, 800) if is_error else cap
             if len(content) > max_len:
-                content = content[:max_len] + "..."
+                # The end of a long one too: the last lines of a build, the answer of a script.
+                tail = max_len // 4 if max_len >= 2000 else 0
+                content = content[:max_len - tail] + "..." + (content[-tail:] if tail else "")
             parts.append(f"TOOL RESULT ({name}): {content}")
         elif role == "ASSISTANT":
             text = m.get("content", "")
@@ -198,7 +239,7 @@ def _whole_lines(text, limit=None):
     return (head.rsplit("\n", 1)[0] if "\n" in head else head) + "\n[...truncated]"
 
 
-_SECTION_RE = re.compile(r"^\W*(GOAL|NEXT|STATE|DONE|FAILED)\b")
+_SECTION_RE = re.compile(r"^\W*(GOAL|NEXT|STATE|FACTS|DONE|FAILED)\b")
 _OLDER = "- [older work left out]"
 
 
@@ -220,7 +261,14 @@ def fit_summary(text, limit):
     while size > limit and keep > at["DONE"] + 1:
         keep -= 1
         size -= len(lines[keep]) + 1
-    return "\n".join(lines[:keep] + [_OLDER] + lines[end:]) if size <= limit else None
+    kept = lines[:keep] + [_OLDER] + lines[end:]
+    if size > limit and at.get("FACTS", len(lines)) < at["DONE"]:
+        # Then the last facts: the prompt asks for the most needed first.
+        last = min(i for i in at.values() if i > at["FACTS"])
+        while size > limit and last > at["FACTS"] + 1:
+            last -= 1
+            size -= len(kept.pop(last)) + 1
+    return "\n".join(kept) if size <= limit else None
 
 
 def _room(backend):
@@ -229,7 +277,7 @@ def _room(backend):
     1,024 tokens is ~2,500 characters of paths and hashes: 118 of 132 summaries on one machine
     ended there, without STATE and NEXT, and the next one copied the last up to the same place,
     so new work never got in. A longer reply also gets longer to arrive, at the default's pace."""
-    tokens = SUMMARY_MAX_CHARS
+    tokens = summary_limit()
     if getattr(backend, "kind", None) != "llamacpp" or tokens <= 1024:
         return {}
     return {"gen_params": {"max_tokens": tokens}, "timeout": 120 * tokens // 1024}
@@ -249,7 +297,44 @@ def request_summary(prompt, **kwargs):
 def shrink_summary(text):
     """Half of a summary for a request that still does not fit, or None when so little is left
     that cutting it would cost the agent its task and win no room."""
-    return _whole_lines(text, len(text) // 2) if len(text) >= SHRINK_FLOOR_CHARS else None
+    body, said = split_said(text)
+    return join_said(_whole_lines(body, len(body) // 2), said) if len(body) >= SHRINK_FLOOR_CHARS else None
+
+
+# ── What the user said ────────────────────────────────────────────────
+# Kept word for word behind the summary, by code: a model that condenses drops them ("write what
+# you have, you'll never get it all in context" was in none of the summaries that followed).
+
+_SAID = "WHAT THE USER SAID while this was going on, word for word, newest last. The newest one that " \
+        "still applies overrides NEXT; what is already done or answered needs nothing:"
+_SAID_MAX, _SAID_CHARS = 5, 500
+
+
+def split_said(text):
+    """(the summary, the user's lines) of a stored summary."""
+    body, mark, tail = (text or "").partition(_SAID)
+    if not mark:
+        return text or "", []
+    return body.rstrip(), [line[2:] for line in tail.splitlines() if line.startswith("> ")]
+
+
+def join_said(body, said):
+    return f"{body}\n\n{_SAID}\n" + "\n".join(f"> {line}" for line in said) if said else body
+
+
+def _typed_in(messages):
+    """What the user typed among ``messages`` (the loop marks it: `_typed`), one line each."""
+    out = []
+    for m in messages:
+        line = " ".join(str(m.get("_typed") or "").split())
+        if line:
+            out.append(line if len(line) <= _SAID_CHARS else line[:_SAID_CHARS] + "…")
+    return out
+
+
+def _said_after(old_summary, messages):
+    said = split_said(old_summary)[1] + _typed_in(messages)
+    return [line for i, line in enumerate(said) if line not in said[i + 1:]][-_SAID_MAX:]
 
 
 def _phase(name, **info):
@@ -266,13 +351,18 @@ def condense_summary(text, log=None, quiet=False, hooks=True):
     and nothing on the main thread is waiting for it. When not quiet the condense is
     a blocking phase of its own (summary_start/summary_end, kind=condense), unless
     `hooks` is False because the caller's own pair already covers it."""
-    if len(text) <= SUMMARY_MAX_CHARS:
+    text, said = split_said(text)
+    return join_said(_condensed(text, log, quiet, hooks), said)
+
+
+def _condensed(text, log, quiet, hooks):
+    if len(text) <= summary_limit():
         return text
-    fitted = fit_summary(text, SUMMARY_MAX_CHARS)
+    fitted = fit_summary(text, summary_limit())
     if fitted is not None:
         if log:
             log.info("Summary too long (%d chars, limit %d): oldest finished work left out, now %d",
-                     len(text), SUMMARY_MAX_CHARS, len(fitted))
+                     len(text), summary_limit(), len(fitted))
         return fitted
     if quiet or not hooks:
         return _condense_summary(text, log, quiet)
@@ -289,25 +379,25 @@ def condense_summary(text, log=None, quiet=False, hooks=True):
 
 def _condense_summary(text, log, quiet):
     if log:
-        log.info("Summary too long (%d chars, limit %d) — condensing", len(text), SUMMARY_MAX_CHARS)
+        log.info("Summary too long (%d chars, limit %d) — condensing", len(text), summary_limit())
     if not quiet:
         DEPS["emit"]("on_summary_start", 0)
     prompt = (
         f"The following summary is too long ({len(text)} chars). "
-        f"Rewrite it in under {SUMMARY_MAX_CHARS // 2} characters. "
-        f"Keep the sections in this order: GOAL, NEXT, STATE, DONE (newest first), FAILED. "
-        f"Keep GOAL, NEXT and STATE whole, and the file paths, decisions and failures; "
+        f"Rewrite it in under {summary_limit() // 2} characters. "
+        f"Keep the sections in this order: GOAL, NEXT, STATE, FACTS, DONE (newest first), FAILED. "
+        f"Keep GOAL, NEXT, STATE and FACTS whole, and the file paths, decisions and failures; "
         f"merge the oldest DONE entries. "
         f"Remove filler and verbose descriptions. Be maximally terse.\n\n"
         f"{text}"
     )
     try:
         condensed = summary_request(prompt, extra=_room(DEPS["summary_backend"]()))
-        if len(condensed) > SUMMARY_MAX_CHARS:
+        if len(condensed) > summary_limit():
             # Model didn't comply — hard truncate as last resort
             if log:
                 log.warning("Condensed summary still too long (%d chars), truncating", len(condensed))
-            condensed = _whole_lines(condensed, SUMMARY_MAX_CHARS)
+            condensed = _whole_lines(condensed, summary_limit())
         elif isinstance(condensed, CutText):
             condensed = _whole_lines(condensed)
         if log:
@@ -318,7 +408,7 @@ def _condense_summary(text, log, quiet):
     except Exception as e:
         if log:
             log.error("Condense failed (%s), truncating as fallback", e)
-        return _whole_lines(text, SUMMARY_MAX_CHARS)
+        return _whole_lines(text, summary_limit())
 
 
 def build_summary_prompt(old_summary, new_messages):
@@ -329,16 +419,24 @@ def build_summary_prompt(old_summary, new_messages):
     # 400 words" against a 3,000-character limit; summaries of path-heavy work ran 3,200-3,600
     # characters, so 85 of 118 summaries on one run needed a second (condense) call and 49 of
     # those were still cut, losing the NEXT section at the end.
-    _budget = max(400, int(SUMMARY_MAX_CHARS * 0.8))
+    _budget = max(400, int(summary_limit() * 0.8))
+    _said = _said_after(old_summary, new_messages)
+    old_summary, _ = split_said(old_summary)
     structure_instruction = (
         f"Write a CONCISE summary of at most {_budget} characters with these sections:\n"
         "GOAL: One line — the objective.\n"
-        "NEXT: The single next action.\n"
+        "NEXT: The single next action. When the user has said what to do, that is it.\n"
         "STATE: Current state in 1-2 sentences, from the newest messages.\n"
-        "DONE: Bullet list of completed actions with file paths, NEWEST FIRST. Critical — prevents re-doing work.\n"
+        "FACTS: What the next steps need and would otherwise have to be looked up again, the most needed "
+        "first: signatures, struct and field names, message formats, constants, paths, commands that worked. COPY "
+        "them exactly from the tool results; the reader cannot see those results any more. \"Read wire.go\" is not a "
+        "fact, \"frame = uint32 big-endian length + JSON body (wire.go:88)\" is. Carry over the facts already "
+        "listed that are still needed; drop those that are used up.\n"
+        "DONE: Bullet list of completed actions with file paths, NEWEST FIRST. Critical — prevents re-doing work. "
+        "Reading is not a completed action: put what it told you under FACTS.\n"
         "FAILED: Approaches that failed and why (one line each).\n"
         "Be terse. Use file paths, not descriptions. No filler. When room runs short, merge the "
-        "oldest DONE entries into one line; never leave out NEXT, STATE or the newest work.\n\n"
+        "oldest DONE entries into one line; never leave out NEXT, STATE, FACTS or the newest work.\n\n"
         "CRITICAL PRESERVATION RULES:\n"
         "- Always preserve EXACT file paths and line numbers that were modified.\n"
         "- Always preserve the specific code change (e.g. 'added sys.stdout.reconfigure() to agent.py:main()').\n"
@@ -368,6 +466,9 @@ def build_summary_prompt(old_summary, new_messages):
             "\n\nGROUND TRUTH (include verbatim in your summary under STATE):\n"
             + "\n".join(f"- {f}" for f in cicd_facts)
         )
+    if _said:
+        structure_instruction += ("\n\nThe user's latest messages (they are kept beside the summary, do not repeat "
+                                  "them; NEXT and STATE must agree with them):\n" + "\n".join(f"> {line}" for line in _said))
     # A skill loaded among these messages leaves the window with them: the summary
     # says it was loaded, so the model knows it once had those instructions.
     _skill_names = _skills.skills_in(new_messages)
@@ -564,7 +665,6 @@ def generate_summary(old_summary, new_messages, log):
         summary = request_summary(prompt, log=log)
         telemetry.record_summary()
         log.info("SUMMARY: %s", summary)
-        step_trace.text("summary", summary)
         if telemetry.verbose_enabled():
             telemetry.record_turn(
                 role="summary",
@@ -588,7 +688,6 @@ def generate_summary(old_summary, new_messages, log):
                 summary = request_summary(prompt, log=log)
                 telemetry.record_summary()
                 log.info("SUMMARY (retry): %s", summary)
-                step_trace.text("summary", summary)
                 return summary
             except Exception as e2:
                 log.error("Summary retry failed: %s", e2)
@@ -664,6 +763,8 @@ class AsyncSummarizer:
                     )
                 self._log.info("ASYNC SUMMARY: %s", result)
                 result = condense_summary(result, self._log, quiet=True)   # here, never on the main thread
+                result = join_said(split_said(result)[0], _said_after(old_summary_text, msgs))
+                step_trace.text("summary", result)
                 with self._lock:
                     self._pending_result = result
                     self._pending_up_to = up_to_idx
@@ -765,7 +866,9 @@ def maybe_resummarize(conversation_history, summary_state, oldest_idx, log, forc
     t0, ok = time.monotonic(), False
     try:
         summary = generate_summary(summary_state["text"], new_messages, log)
-        summary_state["text"] = condense_summary(summary, log, hooks=False)
+        summary = condense_summary(summary, log, hooks=False)
+        summary_state["text"] = join_said(split_said(summary)[0], _said_after(summary_state["text"], new_messages))
+        step_trace.text("summary", summary_state["text"])
         ok = True
     finally:
         _phase("summary_end", kind="sync", blocking=True, messages=len(new_messages),

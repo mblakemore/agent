@@ -29,7 +29,7 @@ import telemetry
 logger = logging.getLogger(__name__)
 
 METRIC = "agentpy_step"
-CLIP = {"call": 300, "say": 600, "user": 600, "think": 600, "summary": 4000}
+CLIP = {"call": 300, "say": 600, "user": 600, "think": 600, "summary": 8000, "note": 900}
 _SEND_EVERY = 3.0       # seconds between posts
 _KEEP = 1000            # events kept while the receiver does not answer
 

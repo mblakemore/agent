@@ -211,3 +211,22 @@ class TestDeliverableGuardLoop:
         assert not [m for m in history[1:] if m.get("role") == "system"], \
             "no system message may appear mid-history — strict templates reject it"
         assert len(anchors) == 1 and "widget.py" in anchors[0]["content"] and "build the widget" in anchors[0]["content"]
+
+
+class TestCirclingLoop:
+    @patch("agent._emit")
+    @patch("agent._llm_request")
+    def test_the_same_files_after_each_summary_draw_one_note(self, mock_llm, _emit, cycle_cfg):
+        cycle_cfg["circling_turns"] = 4
+        state = {"text": "", "up_to": 0}
+
+        def read(**kw):
+            state["up_to"] += 1         # as if a summary came in between
+            return "contents"
+
+        calls = [_resp(tool_calls=[_read(i, f"/p/{'ab'[i % 2]}.py")]) for i in range(1, 6)]
+        mock_llm.side_effect = calls + [_resp(content="final")]
+        with patch("agent._NUDGE_ENABLED", False), patch.dict("agent.MAP_FN", {"read_file": read}):
+            run_agent_single([{"role": "user", "content": "x"}], state, [], MagicMock())
+        notes = [s for s in _notice_texts(mock_llm) if "going in circles" in s]
+        assert len(notes) == 1 and "a.py, b.py" in notes[0]

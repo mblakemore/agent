@@ -101,6 +101,12 @@ triggers one nudge naming the read — once per unique call, never a nag — and
 check is configured, the existing advisor escalation. A substantive batch (edit, write, exec)
 resets the window.
 
+`cycle.circling_turns` (default 12) is for the circle those calls do not show: a task whose
+sources do not fit the context, read, summarized away and read again with another line range or
+another `grep`, so that no two calls are alike. After that many turns without a write, with two or
+more files read again since a summary, the model is told to copy what it knows into a notes file
+and to write the first piece of the work.
+
 ## Capability refusals end the run, bounded
 
 A tool that exits non-zero saying the run was not granted something (a missing key, blocked

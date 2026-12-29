@@ -169,7 +169,8 @@ success check feeds advisor escalation.
     "goal": "",
     "deliverables": [],
     "goal_anchor_fracs": [0.5, 0.8],
-    "repeat_read_nudge": {"n": 3, "window": 6}
+    "repeat_read_nudge": {"n": 3, "window": 6},
+    "circling_turns": 12
   }
 }
 ```
@@ -178,7 +179,8 @@ success check feeds advisor escalation.
 (`--goal` / `--deliverable` override; derived from a `GOAL:` / `DELIVERABLE:` prompt stanza
 when the result contract is armed). `goal_anchor_fracs` are the budget fractions at which the
 anchor is injected. `repeat_read_nudge` fires one nudge when the same read-class call recurs
-`n` times within `window` turns.
+`n` times within `window` turns. `circling_turns` catches the slower circle: the same files
+read again after each summary, in ever different ways, with nothing written.
 
 `deadline_s` is a wall-clock budget in seconds (`0` = off; `--deadline` overrides it). The
 agent is warned at each fraction in `deadline_warn_fracs` and forced to its final result at

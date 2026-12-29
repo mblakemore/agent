@@ -122,6 +122,7 @@ gate.py               # The cheap judge in front of a gated source, and its dige
 token_utils.py        # Token counting (tokenizer or char estimate)
 tool_recovery.py      # Auto-recovery from recoverable tool errors
 telemetry.py          # Opt-in OTLP telemetry
+circling.py           # the same files read again after each summary, nothing written: says so
 step_trace.py         # /telemetry steps on: every step on the receiver, and a reader for it
 alias_setup.py        # The `agent` shell alias
 tools/

@@ -90,6 +90,14 @@ def _no_lead_extra(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_facts_room(monkeypatch):
+    """The FACTS room comes on top of `SUMMARY_MAX_CHARS`: tests that set a limit mean the whole
+    of it. The tests of the facts set their own."""
+    import summarize
+    monkeypatch.setattr(summarize, "SUMMARY_FACTS_CHARS", 0)
+
+
+@pytest.fixture(autouse=True)
 def _no_remembered_probes():
     """Roles on one server share a boot probe for two minutes; a test's backend must
     not inherit another test's answer for the same URL and key. Also leaves the boot

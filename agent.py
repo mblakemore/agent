@@ -76,6 +76,7 @@ import subprocess
 import sys
 import threading
 import time
+import circling as _circling
 import step_trace
 import telemetry
 from datetime import datetime, timezone
@@ -248,7 +249,8 @@ def _drain_monitor_injections(conversation_history, framing=None):
         msg["_recall"] = True      # looked up here: the run's entry does not look again
     conversation_history.append(msg)
     if typed:
-        step_trace.text("user", "\n\n".join(typed))
+        msg["_typed"] = "\n\n".join(typed)      # kept word for word when it is summarized
+        step_trace.text("user", msg["_typed"])
         _emit("on_user_heard")
     # Skills (`pick: "always"`): a typed line is judged like any user message, bus
     # items only when `pick_on_events` is on; never blocks (a worker thread).
@@ -1247,6 +1249,8 @@ if _FIRST_LOAD:
     _summ.configure(
         threshold=_summ.sane_summary_threshold(_config["context"]),
         max_chars=_config["context"]["summary_max_chars"],
+        facts_chars=_config["context"].get("summary_facts_chars", 3000),
+        n_ctx=lambda: _reply_facts()[0],
         summary_backend=lambda: _summary_backend, main_backend=lambda: _main_backend,
         config=lambda: _config, base_url=lambda: BASE_URL, cache_req=lambda: _CACHE_REQ,
         emit=lambda *a, **k: _emit(*a, **k),
@@ -3464,6 +3468,8 @@ def _apply_setup_updates(updates):
                         model_guards=c.get("model_guards"))
         if "summary_max_chars" in c:
             _summ.SUMMARY_MAX_CHARS = c["summary_max_chars"]
+        if "summary_facts_chars" in c:
+            _summ.configure(facts_chars=c["summary_facts_chars"])
         if "max_context_messages" in c:
             _cw.MAX_CONTEXT_MESSAGES = int(c["max_context_messages"])
         if "summary_threshold" in c or "max_context_messages" in c:
@@ -4456,6 +4462,8 @@ class _Session:
                     if _digests:
                         self._body = self._body + "\n\n" + "\n\n".join(_digests)
                     self.conversation_history.append({"role": "user", "content": self._body})
+                    if _kind == "user":
+                        self.conversation_history[-1]["_typed"] = _text
                     # Cancel-flag reset happens at run_agent_single entry (the
                     # turn boundary — single authority for tui_mode flag
                     # lifetime); here we only drop the toolbar's cancelling
@@ -4586,7 +4594,7 @@ class _Session:
                 self.initial_files, self.expanded = _lead_absorb(self.conversation_history, self.initial_files,
                                                       self.expanded, self.files, self.log)
 
-            self.conversation_history.append({"role": "user", "content": self.expanded})
+            self.conversation_history.append({"role": "user", "content": self.expanded, "_typed": self.user_input})
             self.log.debug("USER: %s", self.expanded)
 
             run_agent_single(self.conversation_history, self.summary_state, self.initial_files, self.log,
@@ -5309,6 +5317,8 @@ class _Run:
         except Exception:
             self._REPEAT_READ_N, self._REPEAT_READ_WINDOW = 3, 6
         self._repeat_seen, self._repeat_latched, self._repeat_msg = {}, set(), None
+        _ct = (_config.get("cycle") or {}).get("circling_turns", _circling.TURNS)
+        self._circling = _circling.Circling(_ct if isinstance(_ct, int) and not isinstance(_ct, bool) else _circling.TURNS)
         # F4 — goal anchoring + deliverable guard state (config or --goal/--deliverable; derived
         # from the prompt stanza by run_agent_interactive when the contract is armed)
         self._goal = str((_config.get("cycle") or {}).get("goal") or "") if isinstance((_config.get("cycle") or {}).get("goal"), str) else ""
@@ -6092,8 +6102,9 @@ class _Run:
                 repeat_msg=self._repeat_msg)
             if self._repeat_msg:
                 # F7: the SAME read repeated, set by the tool dispatcher; delivered once.
-                self.log.warning("repeat-read stall: %s", self._repeat_msg[:100])
-                telemetry.record_patch_event("repeat_read_nudge", kind="fired")
+                if not self._repeat_msg.startswith(_circling.MARK):     # that one was logged when it was set
+                    self.log.warning("repeat-read stall: %s", self._repeat_msg[:100])
+                    telemetry.record_patch_event("repeat_read_nudge", kind="fired")
                 self._repeat_msg = None
             _static_lines, _dynamic_lines = _sp.split(
                 _system_lines, caching=_prompt_caching_backend(),
@@ -7368,6 +7379,13 @@ class _Run:
                             self.conversation_history.append({"role": "user", "content": _adv})
         else:
             self._repeat_seen.clear()
+        _again = None if self._turn_polled else self._circling.note(
+            self.turn, self.summary_state.get("up_to") or 0, _circling.calls_of(self.tool_calls))
+        if _again:
+            self._repeat_msg = _circling.message(*_again)
+            self.log.warning("circling: %d turns without a write; read again after a summary: %s", _again[1], ", ".join(_again[0]))
+            telemetry.record_patch_event("circling", kind="fired")
+            step_trace.text("note", self._repeat_msg, self.turn)
         if _substantive:
             self._consecutive_text_only = 0
         if self._turn_polled:

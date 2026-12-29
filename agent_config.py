@@ -108,6 +108,11 @@ DEFAULTS = {
         "preview_lines": 200,
         "summary_threshold": 5,
         "summary_max_chars": 3000,
+        # More room on top of it for the summary's FACTS: definitions, formats, values and paths the
+        # next steps need. Without it the agent read its sources again after every summary.
+        "summary_facts_chars": 3000,
+        # Characters of tool results one summary request may carry; "auto" goes by the context.
+        "summary_input_chars": "auto",
         "max_context_messages": 30,
         # The first prompt rides in the lead of a trimmed window: "auto" = in -a runs.
         "keep_task": "auto",
@@ -169,6 +174,9 @@ DEFAULTS = {
         # F7: the same read-class call repeated n times within `window` turns is a stall
         # signature sharper than "no edits lately"; one nudge per unique call, not a nag.
         "repeat_read_nudge": {"n": 3, "window": 6},
+        # Turns without writing anything, while the same files are read again after summaries, before
+        # the model is told to write its findings down and start. 0 = off.
+        "circling_turns": 12,
     },
     # F3: per-result spill cap. A tool result (or an inbound prompt/message, F3a) over this many
     # chars is written to .agent/spill/ and replaced by a reference + excerpt; 0 = legacy

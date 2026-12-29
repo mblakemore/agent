@@ -38,6 +38,7 @@ def _tool_turn(tid, name="read_file", args='{"path": "README.md"}'):
 @pytest.fixture
 def caching(monkeypatch, agent_loop_mocks):
     backend = MagicMock(kind="aicommons", model=MODEL, honours_system=True, base_url="https://gw/v1")
+    backend.complete.return_value = "GOAL: inspect the repo"
     monkeypatch.setattr(agent, "_main_backend", backend)
     sent = []
     real = agent_loop_mocks._fake_llm_request
