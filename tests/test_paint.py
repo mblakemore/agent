@@ -166,3 +166,13 @@ def test_streamed_text_does_not_overtake_a_held_line(colour, capsys):
     cb.on_tool_start("exec_command", {"command": "ls"})
     cb.on_stream_chunk("text")
     assert shown(capsys) == ["  → exec_command(command='ls')", "text"]
+
+
+def test_a_long_file_shows_its_first_lines_coloured_as_part_of_the_whole(colour, capsys):
+    body = ['"""One'] + ["long docstring line " * 3] * 20 + ['"""', "x = 1"]
+    text = "\n".join(["[a.py: lines 1-23 of 23]"] + [f"{i:>4}  {row}" for i, row in enumerate(body, 1)])
+    callbacks.TerminalCallbacks().on_tool_result("read_file", {"path": "a.py"}, text, False)
+    raw = capsys.readouterr().out
+    rows = theme.strip_ansi(raw).rstrip("\n").split("\n")
+    assert len(rows) == callbacks._FILE_LINES + 1 and rows[1] == '   1  """One' and "truncated" in rows[-1]
+    assert esc(P.FOAM) not in raw           # seen as the docstring it is, not an unclosed string

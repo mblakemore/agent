@@ -158,6 +158,7 @@ class NullCallbacks:
 # ── Terminal implementation ────────────────────────────────────────────
 
 _COMPACT_LIMIT_DEFAULT = 400  # chars shown per tool result when compact
+_FILE_LINES = 14              # rows of a read_file result shown in colour, its header included
 _THINKING_LINES = 3           # rows of the model's thinking shown per turn when not verbose
 _TTY_ARG_BUDGET = 50          # chars per argument value on a terminal — keeps the line scannable
 _PIPED_ARG_BUDGET = 4000      # ...and when piped, where the reader is a log and wants the call
@@ -463,10 +464,18 @@ class TerminalCallbacks(NullCallbacks):
             if not is_error and not theme._no_color():
                 if "\n" in head[self.compact_limit // 2:]:
                     head = head[:head.rindex("\n")]         # whole lines
-                cut, head_shown = len(head), paint.result(name, args, head)
-            display = head_shown + theme.dim(
-                f"\n    … [truncated {len(result) - cut} chars — /verbose for full]"
-            )
+                if name == "read_file":
+                    # Coloured before it is cut: a docstring's end may be below the cut.
+                    rows = result.split("\n")
+                    n = max(_FILE_LINES, head.count("\n") + 1)
+                    head = "\n".join(rows[:n])
+                    head_shown = "\n".join(paint.result(name, args, result).split("\n")[:n])
+                else:
+                    head_shown = paint.result(name, args, head)
+                cut = len(head)
+            display = head_shown
+            if cut < len(result):
+                display += theme.dim(f"\n    … [truncated {len(result) - cut} chars — /verbose for full]")
 
         color = theme.ERR if is_error else None
         label = "Result:" if color else theme.c(paint.SLATE, "Result:")
