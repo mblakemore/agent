@@ -50,6 +50,7 @@ def _cmd_help(ctx: SimpleNamespace, args: str) -> None:
         "  /skill [list|NAME|reload] — the skills (instruction files); NAME loads one next turn",
         "  /autoupdates [on|off] — turn automatic updates of agent.py on or off",
         "  /autoupdates every 30m|6h|1d — how often to check; restart on|off — restart by itself after one",
+        "  /telemetry [steps on|off] — what is sent where; steps: every step with its words, not only counts",
         "  /restart [reason] — restart the agent process with -c: same session, new code",
         "  /phase         — show current phase checkpoint",
         "  exit/quit      — end the session",
@@ -514,6 +515,48 @@ def _cmd_autoupdates(ctx: SimpleNamespace, args: str) -> None:
     ctx.log.info("Automatic updates via /autoupdates: on=%s hours=%g restart=%s", on, hours, restart)
 
 
+def _cmd_telemetry(ctx: SimpleNamespace, args: str) -> None:
+    """`/telemetry` says what is sent where; `steps on|off` (or `verbose on|off`) sends every
+    step with its words, not only counts. Persisted to .agent/config.json."""
+    import telemetry
+    from step_trace import TRACE
+    words = args.lower().split()
+    if words and not (words[0] in ("steps", "verbose") and words[1:] in ([], ["on"], ["off"])):
+        safe_cb(ctx.cb, "on_notice", "warn", f"usage: /telemetry [steps on|off] — got: {args!r}")
+        return
+    if not telemetry.enabled():
+        safe_cb(ctx.cb, "on_notice", "warn", 'telemetry is off: set "env": {"AGENTPY_TELEMETRY": "1", '
+                '"AGENTPY_TELEMETRY_OTLP_ENDPOINT": "http://HOST:9090/api/v1/otlp/v1/metrics"} in '
+                './.agent/config.json, then /restart (docs/cli.md)')
+        return
+    url, who = telemetry.target()
+    host = url.split("://", 1)[-1].split("/", 1)[0].rsplit("@", 1)[-1]
+    if words:
+        on = words[1] == "on" if len(words) > 1 else not TRACE.on
+        ctx.set_telemetry_steps(on)
+        if on and not TRACE.on:
+            TRACE.start()
+            # Where it stands now: the first steps mean little without it.
+            TRACE.text("summary", (ctx.summary_state or {}).get("text"))
+            last = [m["content"] for m in ctx.conversation_history
+                    if m.get("role") == "user" and isinstance(m.get("content"), str)]
+            TRACE.text("user", last[-1] if last else "")
+        elif not on:
+            TRACE.stop()
+        ctx.log.info("Step telemetry via /telemetry: %s", "on" if on else "off")
+    steps = (f"each step is sent to {host}: the calls, the model's words and thinking, the summaries and what "
+             "you type; not what the tools return. /telemetry steps off ends it" if TRACE.on
+             else "counts only; /telemetry steps on sends each step too")
+    state = "uploads arrive" if telemetry.working() else "no upload has arrived yet"
+    if TRACE.on and TRACE.error:
+        state = f"the last steps were not accepted: {TRACE.error[:200]}"
+    said = f"telemetry to {host} as {who['service.instance.id']} ({state}); {steps}"
+    if words:
+        safe_cb(ctx.cb, "on_notice", "success", said)
+    else:
+        safe_cb(ctx.cb, "on_notice", "info", said)
+
+
 def _cmd_restart(ctx: SimpleNamespace, args: str) -> None:
     """`/restart [reason]`: end the session the way 'exit' does, after a checkpoint, and
     re-execute the process with -c so the same session continues on the new code. The
@@ -543,6 +586,7 @@ _COMMANDS: dict[str, Callable[[SimpleNamespace, str], None]] = {
     "/tools": _cmd_tools,
     "/skill": _cmd_skill,
     "/autoupdates": _cmd_autoupdates,
+    "/telemetry": _cmd_telemetry,
     "/restart": _cmd_restart,
     "/phase": _cmd_phase,
     "/agent": _cmd_agent,

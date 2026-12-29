@@ -76,6 +76,7 @@ import subprocess
 import sys
 import threading
 import time
+import step_trace
 import telemetry
 from datetime import datetime, timezone
 from pathlib import Path
@@ -247,6 +248,7 @@ def _drain_monitor_injections(conversation_history, framing=None):
         msg["_recall"] = True      # looked up here: the run's entry does not look again
     conversation_history.append(msg)
     if typed:
+        step_trace.text("user", "\n\n".join(typed))
         _emit("on_user_heard")
     # Skills (`pick: "always"`): a typed line is judged like any user message, bus
     # items only when `pick_on_events` is on; never blocks (a worker thread).
@@ -3616,6 +3618,8 @@ class _Session:
 
         # OTLP telemetry: init once per session (no-op if disabled / SDK missing).
         self._telemetry_on = telemetry.init()
+        if (_config.get("preferences") or {}).get("telemetry_steps") is True:
+            step_trace.TRACE.start()
         self.t0 = time.time()
 
         # Install the UI callback handle for this session
@@ -4346,7 +4350,7 @@ class _Session:
                     summary_base_url=getattr(_summary_backend, "base_url", None),
                     setup_logger=_setup_logger, pick_model=_pick_model_interactive,
                     set_model=_cfg.set_model_for_role, set_system_prompt=_cfg.set_system_prompt,
-                    set_auto_update=_cfg.set_auto_update,
+                    set_auto_update=_cfg.set_auto_update, set_telemetry_steps=_cfg.set_telemetry_steps,
                     get_effort=_cfg.get_effort_for_role, set_effort=_cfg.set_effort_for_role,
                     render_context_bar=_render_context_bar,
                     refresh_cb_log=_refresh_cb_log, apply_setup=_apply_setup_updates, request_restart=_request_restart)
@@ -4441,6 +4445,7 @@ class _Session:
                                 self.conversation_history, self.initial_files, _expanded, _files, self.log)
                         self._body = _expanded
                         self.log.debug("USER (live): %s", _expanded[:200])
+                        step_trace.text("user", _expanded)
                         _emit("on_user_heard")
                     else:
                         # A monitor ping consumed while idle IS the task (raw text).
@@ -4559,7 +4564,7 @@ class _Session:
                     # .agent/config.json. Keeps commands.py free of business logic.
                     set_model=_cfg.set_model_for_role,
                     set_system_prompt=_cfg.set_system_prompt,
-                    set_auto_update=_cfg.set_auto_update,
+                    set_auto_update=_cfg.set_auto_update, set_telemetry_steps=_cfg.set_telemetry_steps,
                     get_effort=_cfg.get_effort_for_role,
                     set_effort=_cfg.set_effort_for_role,
                     render_context_bar=_render_context_bar,
@@ -6881,6 +6886,8 @@ class _Run:
             self.log.debug("ASSISTANT: %s", self.full_content)
         if self._turn_reasoning:
             self.log.debug("THINKING (%d chars): %s", sum(map(len, self._turn_reasoning)), "".join(self._turn_reasoning)[:4000])
+            step_trace.text("think", "".join(self._turn_reasoning), self.turn)
+        step_trace.text("say", self.full_content, self.turn)
 
         # Verbose-only per-turn telemetry — fires once per turn iteration after
         # the assistant response is processed, BEFORE any early-return branches
@@ -7841,6 +7848,7 @@ class _Run:
                         self.func_name, _gap, self._args_md5[:8],
                     )
                     telemetry.record_tool_call(self.func_name + ":deduped")
+                    step_trace.call(self.func_name, self.func_args, "", self.turn, how="deduped")
                     # Approximate tokens saved = the cached result's token estimate
                     telemetry.record_patch_event("dedup", kind="saved", value=_cached.get("tokens", 1))
                     self._patch_telemetry["dedup"] += 1
@@ -8032,6 +8040,7 @@ class _Run:
         """The result as the model will see it: gh verification, the spill, the truncation,
         the capability-refusal notice, the dedup store."""
         global _LAST_REFUSAL
+        step_trace.call(self.func_name, self.func_args, self.result_str, self.turn)
         # Cycle 77 — verify gh pr/issue mutations against real state.
         # Appends a SUPERVISION note when the tool output references
         # a PR/issue that does not exist or is not in the claimed state.

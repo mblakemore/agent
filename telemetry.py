@@ -76,6 +76,17 @@ def _truthy(val: Optional[str]) -> bool:
     return val.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def enabled() -> bool:
+    return _enabled
+
+
+def target() -> tuple:
+    """(the endpoint, the attributes that name this agent)"""
+    return (os.environ.get("AGENTPY_TELEMETRY_OTLP_ENDPOINT", _DEFAULT_OTLP_ENDPOINT),
+            {"service.name": os.environ.get("AGENTPY_TELEMETRY_JOB", _DEFAULT_JOB),
+             "service.instance.id": os.environ.get("AGENTPY_TELEMETRY_INSTANCE") or _default_instance()})
+
+
 def working() -> bool:
     """True while telemetry is on and the newest upload was accepted. False until the first
     one (up to 15 s after the start) and from a failed one until the next that gets through."""
@@ -379,6 +390,10 @@ def shutdown() -> None:
     global _provider
     if _provider is None:
         return
+    import step_trace
+    if step_trace.TRACE.on:
+        step_trace.TRACE.stop()
+        step_trace.TRACE.flush(timeout=2)
     try:
         def _do_shutdown():
             try:

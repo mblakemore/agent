@@ -19,6 +19,7 @@ import requests
 
 import context_window as _cw
 import skills as _skills
+import step_trace
 import telemetry
 from llm_backend import BedrockBudgetExceeded, CutText
 
@@ -563,6 +564,7 @@ def generate_summary(old_summary, new_messages, log):
         summary = request_summary(prompt, log=log)
         telemetry.record_summary()
         log.info("SUMMARY: %s", summary)
+        step_trace.text("summary", summary)
         if telemetry.verbose_enabled():
             telemetry.record_turn(
                 role="summary",
@@ -586,6 +588,7 @@ def generate_summary(old_summary, new_messages, log):
                 summary = request_summary(prompt, log=log)
                 telemetry.record_summary()
                 log.info("SUMMARY (retry): %s", summary)
+                step_trace.text("summary", summary)
                 return summary
             except Exception as e2:
                 log.error("Summary retry failed: %s", e2)

@@ -236,6 +236,9 @@ DEFAULTS = {
         # With auto_update: restart by itself (same session, `-c`) once a new version is in,
         # between two turns or at an idle prompt, and never while a background command runs.
         "auto_update_restart": False,
+        # With telemetry on: send each step too (the call, the model's words and thinking, the
+        # summaries), not only counts. `/telemetry steps on|off` sets it.
+        "telemetry_steps": False,
         # T5.14 Option B — when true, the framework prepends a system-prompt
         # directive recommending file(action='edit') over heredoc rewrites
         # for existing-file modifications. Off by default so existing agents
@@ -764,6 +767,12 @@ def set_system_prompt(text):
     on every request, so it applies from the next one."""
     _cfg().setdefault("preferences", {})["system_prompt"] = text
     return persist_value("preferences", "system_prompt", text)
+
+
+def set_telemetry_steps(on):
+    """Set ``preferences.telemetry_steps`` for this session and in ``./.agent/config.json``."""
+    _cfg().setdefault("preferences", {})["telemetry_steps"] = bool(on)
+    return persist_value("preferences", "telemetry_steps", bool(on))
 
 
 def set_auto_update(value, key="auto_update"):

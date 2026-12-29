@@ -39,6 +39,7 @@ import cancel
 import spinner as _spinner
 import auto_update
 import paint
+import step_trace
 import telemetry
 import theme as _theme
 import transcript
@@ -153,6 +154,7 @@ _SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/context", "show current context usage"),
     ("/model",   "pick a different model"),
     ("/system",  "show, set or clear your own system prompt"),
+    ("/telemetry", "what is sent where; steps on|off sends every step"),
     ("/autoupdates", "automatic updates: on|off, every 6h, restart on|off"),
     ("/view",    "switch between the chat and every step in detail (F5)"),
     ("/verbose", "toggle compact/full tool output"),
@@ -957,7 +959,7 @@ if _AVAILABLE:
             # hints right-aligned. Leading `: ` distinguishes the
             # toolbar from a bash prompt. `| T`: metrics are arriving.
             full_cwd = _shorten_cwd(os.getcwd())
-            mark = "| T " if telemetry.working() else ""
+            mark = ("| T+ " if step_trace.TRACE.on else "| T ") if telemetry.working() else ""
             if auto_update.notice():
                 mark += f"| {auto_update.notice()} "
             room = max(8, width - len(" :  ") - len(mark))
