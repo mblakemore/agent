@@ -32,7 +32,7 @@
   <main id="main">
     <p class="eyebrow">CLI and usage</p>
 <h1>CLI and usage</h1>
-<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/cli.md"><code>docs/cli.md</code></a> · last changed 2026-12-29 (c9161fe)</p>
+<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/cli.md"><code>docs/cli.md</code></a> · last changed 2026-12-29 (b6f430d)</p>
 <p>Command-line arguments, the interactive TUI, slash commands and environment variables. The behaviours a supervisor relies on when it runs the agent unattended (deadline, result contract, exit codes, jobs) have their own page: <a href="headless.html">Headless runs</a>. So does the <a href="claude-code-gateway.html">Claude Code gateway</a>.</p>
 <pre tabindex="0"><code>python agent.py [OPTIONS] [PROMPT...]
 </code></pre>
@@ -148,7 +148,7 @@
 <li><strong>Input history</strong> navigable with ↑ / ↓</li>
 <li><strong>Key bindings</strong>: <code>Enter</code> submits, <code>Ctrl-N</code> inserts a literal newline. <code>F2</code> prints what the agent is doing from the loop's own record: the turn, the tool call in flight with its full arguments (the tool line in the scrollback is shortened), the last reply and the last tool result. <code>F3</code> asks the summary model for a short read of the transcript tail. Both print to the terminal only and go to the session log; the agent never sees them, and both work while a turn or a <code>wait</code> is running.</li>
 <li><strong>Resize reflow</strong>: when the window size settles after a resize, the session so far (the last 5,000 lines) is reprinted for the new width, with tool status rows shortened or restored to fit. This clears the terminal's scrollback, including anything above the agent. Live-input mode only (the default).</li>
-<li><strong>Live input</strong>: a line typed while a turn is running is delivered to the model at the next turn boundary. A slash command typed then (<code>/model main NAME</code>, <code>/verbose</code>) is held and run when the turn's tool burst ends, never handed to the model as text. <code>/restart</code> is not held: it stops the turn and restarts at once. <code>esc·esc</code> cancels the running turn; <code>exit</code> quits. <code>interactive.live_input: false</code> in the config turns this mode off.</li>
+<li><strong>Live input</strong>: a line typed while a turn is running is delivered to the model at the next turn boundary. A slash command typed then is never handed to the model as text. Most run at once (<code>/autoupdates</code>, <code>/context</code>, <code>/verbose</code>, <code>/system</code>). Those that change the model, tools or skills (<code>/model main NAME</code>, <code>/effort high</code>, <code>/skill NAME</code>) run after the current step. <code>/clear</code>, <code>/setup</code>, <code>/agent</code> and the <code>/model</code> picker wait until the agent is done, and it says so. <code>/restart</code> stops the turn and restarts at once. <code>esc·esc</code> cancels the running turn; <code>exit</code> quits. <code>interactive.live_input: false</code> in the config turns this mode off.</li>
 </ul>
 <p>Falls back to plain <code>input()</code> automatically if <code>prompt_toolkit</code> isn't installed.</p>
 <h3 id="slash-commands">Slash commands</h3>
