@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import os
 import socket
+import subprocess
 import time
 import threading
 from typing import Any, Optional
@@ -118,6 +119,20 @@ def _default_instance() -> str:
     return f"{socket.gethostname()}-{os.path.basename(os.getcwd()) or 'agent'}"
 
 
+def _version() -> str:
+    """The commit this process runs ("82abb26", "82abb26-dirty" with local changes to tracked
+    files), "unknown" outside a git checkout. Read at start: a background update moves the
+    checkout on while the process keeps the old code until its restart."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", os.path.dirname(os.path.abspath(__file__)),
+             "describe", "--always", "--dirty", "--abbrev=7", "--exclude=*"],
+            capture_output=True, text=True, timeout=3)
+        return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else "unknown"
+    except Exception:  # noqa: BLE001 - no git, or a slow disk: metrics go on without it
+        return "unknown"
+
+
 def init() -> bool:
     """Initialise telemetry if ``AGENTPY_TELEMETRY`` is enabled.
 
@@ -169,6 +184,7 @@ def init() -> bool:
         {
             "service.name": job,
             "service.instance.id": instance,
+            "service.version": _version(),      # a label of target_info, not of every series
         }
     )
     exporter = OTLPMetricExporter(endpoint=endpoint)
