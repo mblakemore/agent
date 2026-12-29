@@ -135,6 +135,8 @@ def label(text):
         return doing(m.group(1))
     if "preparing tool calls" in text:
         return "getting ready"
+    if text in ("waiting", "summarizing"):
+        return text
     return "writing" if text == "streaming" else "thinking"
 
 

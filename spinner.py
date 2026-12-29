@@ -161,6 +161,42 @@ def _interactive():
     return True
 
 
+WAITING = "waiting"            # the request is out: queued on the server, or its prompt being read
+
+
+@contextlib.contextmanager
+def busy(label=WAITING, keep=False):
+    """A spinner around a call that answers nothing until it is done. Most of a turn on a local
+    server can be this: a request gets no headers while another one has the slot, nor while its
+    prompt is read, and the screen showed only the input line. With ``keep`` the label stays
+    after a success for the next spinner to replace, so the live prompt does not jump;
+    ``clear_busy`` is for a turn that ends in between."""
+    t0 = time.monotonic()
+    if _pt_app() is not None:
+        _set_active(label, t0)
+        try:
+            yield t0
+        except BaseException:
+            keep = False
+            raise
+        finally:
+            if not keep:
+                _clear_active()
+        return
+    status = StreamStatus(emit=lambda *a: None)
+    if status._interactive:
+        status.start(theme.dim(label) + " ")
+    try:
+        yield t0
+    finally:
+        if status._interactive:
+            status.finish()
+
+
+def clear_busy():
+    _clear_active()
+
+
 _held = threading.Event()
 
 
@@ -250,6 +286,17 @@ class StreamStatus:
                 with transcript.only("details"):
                     sys.stdout.write(leading)
                     sys.stdout.flush()
+
+    def await_reply(self, since):
+        """Until something of the reply arrives the toolbar says so, counting from the request."""
+        if self._tui_spin:
+            self._reply_label = theme.strip_ansi(self._prefix).strip() or "working"
+            _set_active(WAITING, since)
+
+    def reply_began(self):
+        if self._tui_spin and getattr(self, "_reply_label", None):
+            _set_active(self._reply_label, time.monotonic())
+            self._reply_label = None
 
     def _spin(self):
         i = 0

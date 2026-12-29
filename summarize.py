@@ -19,6 +19,7 @@ import requests
 
 import context_window as _cw
 import skills as _skills
+import spinner
 import step_trace
 import telemetry
 from llm_backend import BedrockBudgetExceeded, CutText
@@ -868,8 +869,9 @@ def maybe_resummarize(conversation_history, summary_state, oldest_idx, log, forc
     _phase("summary_start", kind="sync", blocking=True, messages=len(new_messages))
     t0, ok = time.monotonic(), False
     try:
-        summary = generate_summary(summary_state["text"], new_messages, log)
-        summary = condense_summary(summary, log, hooks=False)
+        with spinner.busy("summarizing"):
+            summary = generate_summary(summary_state["text"], new_messages, log)
+            summary = condense_summary(summary, log, hooks=False)
         summary_state["text"] = join_said(split_said(summary)[0], _said_after(summary_state["text"], new_messages))
         step_trace.text("summary", summary_state["text"])
         ok = True
@@ -914,7 +916,8 @@ def fold_summary_at_head_move(conversation_history, summary_state, oldest_idx, l
         t0 = time.monotonic()
         _phase("summary_start", kind="wait", blocking=True, messages=0)
         try:
-            summarizer.drain(timeout=wait_s)
+            with spinner.busy("summarizing"):
+                summarizer.drain(timeout=wait_s)
         finally:
             _phase("summary_end", kind="wait", blocking=True, messages=0,
                    elapsed_s=time.monotonic() - t0, ok=not summarizer.is_running)

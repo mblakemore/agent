@@ -5759,6 +5759,7 @@ class _Run:
                         return r
         finally:
             _act.idle()     # an exception out of a tool must not leave "bash running" behind
+            _spinner.clear_busy()
 
     def _begin_turn(self):
         self.turn += 1
@@ -6233,7 +6234,9 @@ class _Run:
                 except (TypeError, ValueError):
                     _LAST_REQUEST["body"] = None
             try:
-                self.response = _llm_request(self.log, json=self.request_body, stream=True, timeout=(30, 300))
+                _act.request_started(getattr(_main_backend, "model", None) or _config["llm"].get("model"))
+                with _spinner.busy(keep=True) as self._request_t0:
+                    self.response = _llm_request(self.log, json=self.request_body, stream=True, timeout=(30, 300))
                 # Only the legacy Response shape exposes ``status_code``;
                 # a generator (Bedrock backend) doesn't. Skip the log line in
                 # that case — the backend emits its own latency/ok telemetry.
@@ -6418,7 +6421,6 @@ class _Run:
         self._deltas_received = 0
         _stall_detected = False
         self.status = StreamStatus(emit=_emit)
-        _act.request_started(getattr(_main_backend, "model", None) or _config["llm"].get("model"))
         # Sky-blue header — the aurora family's complement to the violet
         # "You:" prompt (NO_COLOR-safe; the PT spinner label strips ANSI).
         # DEFERRED to the first text token: a tool-only response shows only
@@ -6430,6 +6432,7 @@ class _Run:
                          defer_header=True)
         else:
             self.status.start("\nAgent: ", pt_header=False)
+        self.status.await_reply(self._request_t0)
         self.renderer = _ReasoningRenderer(lambda t: _emit("on_stream_chunk", t))
 
         # TESTING NOTES: mock _llm_request to return one of:
@@ -6628,6 +6631,9 @@ class _Run:
                     # reasoning_content, tripped the guard, and aborted the turn
                     # with no output.) Collected here; _show_thinking puts it on
                     # screen once it is complete, outside the answer stream.
+                    if not self._deltas_received and (delta.get("reasoning_content") or delta.get("content")
+                                                      or delta.get("tool_calls")):
+                        self.status.reply_began()
                     if delta.get("reasoning_content"):
                         self._deltas_received += 1
                         self._turn_reasoning.append(delta["reasoning_content"])

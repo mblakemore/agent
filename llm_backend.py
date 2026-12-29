@@ -2999,28 +2999,30 @@ def backend_supports_system(backend, log: logging.Logger | None = None) -> bool:
         return cached
 
     supports = False
+    import spinner
     try:
-        resp = backend.stream_chat(
-            log or logging.getLogger("llm_backend"),
-            json={
-                "model": getattr(backend, "model", None),
-                # Room for the nonce even if a reasoning model leaks some
-                # thinking; enable_thinking=False keeps a <think> block from
-                # eating the whole budget (Qwen3 with max_tokens=8 returns
-                # finish=length and empty content otherwise).
-                "max_tokens": 64,
-                "temperature": 0,
-                "stream": True,
-                "chat_template_kwargs": {"enable_thinking": False},
-                "messages": [
-                    {"role": "system", "content": f"Reply with exactly the token {_PROBE_NONCE} and nothing else."},
-                    {"role": "user", "content": "Go."},
-                ],
-            },
-            stream=True,
-            timeout=(15, 30),
-        )
-        supports = _PROBE_NONCE in _collect_probe_text(resp).upper()
+        with spinner.busy():       # it waits in the server's queue like any request
+            resp = backend.stream_chat(
+                log or logging.getLogger("llm_backend"),
+                json={
+                    "model": getattr(backend, "model", None),
+                    # Room for the nonce even if a reasoning model leaks some
+                    # thinking; enable_thinking=False keeps a <think> block from
+                    # eating the whole budget (Qwen3 with max_tokens=8 returns
+                    # finish=length and empty content otherwise).
+                    "max_tokens": 64,
+                    "temperature": 0,
+                    "stream": True,
+                    "chat_template_kwargs": {"enable_thinking": False},
+                    "messages": [
+                        {"role": "system", "content": f"Reply with exactly the token {_PROBE_NONCE} and nothing else."},
+                        {"role": "user", "content": "Go."},
+                    ],
+                },
+                stream=True,
+                timeout=(15, 30),
+            )
+            supports = _PROBE_NONCE in _collect_probe_text(resp).upper()
     except Exception as e:
         if log:
             log.debug("system-support probe failed (%s) — folding to be safe", e)

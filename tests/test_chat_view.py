@@ -73,8 +73,8 @@ def test_a_step_nobody_put_in_words(calls, said):
 
 
 def test_the_spinner_speaks_plainly():
-    assert [C.label(x) for x in ("Agent:", "streaming", "-> exec_command (rm -rf x)", "preparing tool calls", "-> odd")] == [
-        "thinking", "writing", "running a command", "getting ready", "using odd"]
+    assert [C.label(x) for x in ("Agent:", "streaming", "-> exec_command (rm -rf x)", "preparing tool calls", "-> odd", "waiting", "summarizing")] == [
+        "thinking", "writing", "running a command", "getting ready", "using odd", "waiting", "summarizing"]
 
 
 # ── the two records ───────────────────────────────────────────────────────────
