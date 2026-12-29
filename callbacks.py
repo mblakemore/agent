@@ -99,6 +99,10 @@ class NullCallbacks:
         """The whole reply with the [(name, args)] of its tool calls, before they run."""
         return None
 
+    def on_user_heard(self) -> None:
+        """What the user typed was just added to what the model reads."""
+        return None
+
     def on_run_end(self) -> None:
         """The agent has answered, or was stopped, and waits for the next message."""
         return None

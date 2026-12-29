@@ -162,6 +162,30 @@ def test_warnings_and_errors_show_in_both_after_the_step_in_progress(screen):
     assert screen.cb.stream_partial == ""
 
 
+def test_an_answer_to_the_user_is_a_message_even_with_a_tool_call(screen):
+    screen.on()
+    step(screen, text="Yes, tests next.", calls=READ)                   # nobody asked: a step
+    screen.cb.on_user_heard()
+    step(screen, "Let me go on.", calls=READ)                           # no words yet: still owed
+    step(screen, text="Let me finish this file first.", calls=READ)     # says what it does: a step
+    step(screen, "Let me go on.", text="Yes, I got your note. Continuing the port.", calls=READ)
+    step(screen, text="Two files left.", calls=READ)                    # answered: a step again
+    assert screen.chat() == ("\n → Yes, tests next ✻ [read_file]\n → Let me go on ✻ [read_file]\n"
+                             " → Let me finish this file first ✻ [read_file]\n"
+                             "\nAgent:\nYes, I got your note. Continuing the port.\n"
+                             "\n → Let me go on ✻ [read_file]\n → Two files left ✻ [read_file]\n")
+
+
+def test_a_line_typed_while_it_works_is_heard_when_it_is_delivered(monkeypatch):
+    import agent
+    said = []
+    monkeypatch.setattr(agent, "_emit", lambda event, *a: said.append(event))
+    for items, heard in (([("user", "hi")], ["on_user_heard"]), ([("event", "job done")], [])):
+        said.clear()
+        monkeypatch.setattr(agent.monitor_bus, "drain_items", lambda: items)
+        assert agent._drain_monitor_injections([]) and said == heard
+
+
 def test_a_run_that_stops_leaves_no_step_behind(screen):
     screen.on()
     step(screen, "Let me read it.", calls=READ, run=False)

@@ -238,6 +238,8 @@ def _drain_monitor_injections(conversation_history, framing=None):
     if _recall_index.index().prefetch_mode != "off":
         msg["_recall"] = True      # looked up here: the run's entry does not look again
     conversation_history.append(msg)
+    if typed:
+        _emit("on_user_heard")
     # Skills (`pick: "always"`): a typed line is judged like any user message, bus
     # items only when `pick_on_events` is on; never blocks (a worker thread).
     try:
@@ -4431,6 +4433,7 @@ class _Session:
                                 self.conversation_history, self.initial_files, _expanded, _files, self.log)
                         self._body = _expanded
                         self.log.debug("USER (live): %s", _expanded[:200])
+                        _emit("on_user_heard")
                     else:
                         # A monitor ping consumed while idle IS the task (raw text).
                         self._body = _text

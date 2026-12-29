@@ -1033,6 +1033,10 @@ if _AVAILABLE:
             if self.chat is not None:
                 self.chat.reply_done(text, calls)
 
+        def on_user_heard(self) -> None:
+            if self.chat is not None:
+                self.chat.heard()
+
         def on_run_end(self) -> None:
             if self.chat is not None:
                 self.chat.run_end()

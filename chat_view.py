@@ -145,6 +145,7 @@ class ChatView:
         self._md = paint.Markdown()
         self._last = "user"         # what the last lines were: user | step | agent | note
         self._thought = ""
+        self._owed = False          # the user said something the agent has not answered yet
         self._reset_reply()
         self._step = None           # {"text", "tools": [[name, state]], "left"} until its tools are done
 
@@ -178,6 +179,11 @@ class ChatView:
 
     # -- events ------------------------------------------------------------
 
+    def heard(self):
+        """The model gets something the user typed: its answer is a message, also when it goes
+        on with tool calls in the same reply."""
+        self._owed = True
+
     def thinking(self, text):
         self._thought = text
 
@@ -209,6 +215,7 @@ class ChatView:
             self._last = "agent"
             self._out("\n" + theme.c(theme.SKY, "Agent:", bold=True))
             self._message = True
+            self._owed = False
         if rest:
             done, self._buf = self._buf.rstrip("\n"), ""
         elif "\n" in self._buf:
@@ -229,7 +236,7 @@ class ChatView:
             if self._message:
                 self._print_lines(rest=True)
                 said = ""
-            elif "\n" in said or len(said) > SHORT_CHARS:
+            elif "\n" in said or len(said) > SHORT_CHARS or (self._owed and said and not _INTENT.match(said)):
                 self._print_lines(rest=True)
                 said = ""
             self._commit_step()
