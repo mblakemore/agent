@@ -362,6 +362,7 @@ if _AVAILABLE:
             self._ask_status = ask_status
             self._asking = threading.Lock()
             self.reading = False        # the F4 view is open
+            self.waiting = 0            # messages typed while the agent works that it has not read yet
             self._switching = threading.Lock()
             self.summary_state = summary_state
             self.config = config
@@ -610,7 +611,7 @@ if _AVAILABLE:
                 # blank line lives before the SPINNER instead. Idle/pre-token
                 # spinners keep the leading blank for breathing room.
                 partial = getattr(self.cb, "stream_partial", "")
-                streaming = label == "streaming"
+                streaming = act[0] == "streaming"
                 if partial:
                     # prompt_toolkit renders a long message line truncated,
                     # not wrapped (verified via replay: a growing paragraph
@@ -645,6 +646,9 @@ if _AVAILABLE:
                 frags.append(("class:prompt-status",
                               self._plain(f" {label} {elapsed:.1f}s",
                                           max(22, width - 4))))
+                if self.waiting:
+                    what = "your message" if self.waiting == 1 else f"your {self.waiting} messages"
+                    frags.append(("class:prompt-status", f"\n  the agent reads {what} after this step"))
                 frags.append(("class:prompt", "\nYou: "))
                 return frags
             except Exception:
@@ -1034,10 +1038,12 @@ if _AVAILABLE:
                 self.chat.reply_done(text, calls)
 
         def on_user_heard(self) -> None:
+            self.tui.waiting = 0
             if self.chat is not None:
                 self.chat.heard()
 
         def on_run_end(self) -> None:
+            self.tui.waiting = 0
             if self.chat is not None:
                 self.chat.run_end()
 

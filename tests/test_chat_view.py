@@ -186,6 +186,32 @@ def test_a_line_typed_while_it_works_is_heard_when_it_is_delivered(monkeypatch):
         assert agent._drain_monitor_injections([]) and said == heard
 
 
+def test_a_message_that_waits_is_shown_until_it_is_read(screen):
+    screen.on()
+    import live_input
+
+    def prompt():
+        with mock.patch.object(tui._spinner, "get_active", return_value=("-> exec_command (x)", time.monotonic())):
+            return "".join(t for _s, t in screen.session._prompt_message())
+    lines = iter(["hello", "/tools", "more", "exit"])
+    bus = mock.Mock()
+    screen.session.prompt_line = lambda: next(lines)
+    live = live_input.LiveInput(screen.session, bus, mock.Mock(), patch_stdout=mock.MagicMock())
+    assert "reads" not in prompt()
+    live.busy = True
+    live.run()
+    assert "the agent reads your 2 messages after this step\nYou: " in prompt()
+    screen.cb.on_user_heard()
+    assert "reads" not in prompt()
+    screen.session.waiting = 1
+    assert "reads your message after" in prompt()
+    screen.cb.on_run_end()
+    assert screen.session.waiting == 0
+    lines, live.busy = iter(["idle", "exit"]), False        # read at once: nothing to say
+    live.run()
+    assert screen.session.waiting == 0
+
+
 def test_a_run_that_stops_leaves_no_step_behind(screen):
     screen.on()
     step(screen, "Let me read it.", calls=READ, run=False)
