@@ -386,6 +386,9 @@ class FinalCoverageTests(unittest.TestCase):
         # Covers lines 45-47
         # This requires reloading the module to trigger the top-level try-except
         import importlib
+        # The reload makes a second CancelledError; the agent module holds the first one.
+        before = dict(vars(cancel))
+        self.addCleanup(lambda: (vars(cancel).clear(), vars(cancel).update(before)))
         with patch('os.pipe', side_effect=OSError("Pipe fail")):
             importlib.reload(cancel)
             self.assertIsNone(cancel._wake_r)
