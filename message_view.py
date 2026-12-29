@@ -51,12 +51,12 @@ def styled(text, width):
     return out
 
 
-def _spans(line, width):
+def _spans(line, width, hang=None):
     """[(indent, start, end)]: where ``line`` is cut, and what goes before each piece."""
     from prompt_toolkit.utils import get_cwidth
     width = max(4, width)
     line = line.rstrip()
-    indent = line[:len(line) - len(line.lstrip())][:width // 2]
+    indent = line[:len(line) - len(line.lstrip())][:width // 2] if hang is None else hang
     out, start, lead = [], 0, ""
     while True:
         used, at, space = len(lead), start, None

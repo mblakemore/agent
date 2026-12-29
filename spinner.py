@@ -15,6 +15,7 @@ import threading
 import time
 
 import theme
+import transcript
 
 RESET = theme.RESET
 CLEAR_LINE = theme.CLEAR_LINE
@@ -242,11 +243,13 @@ class StreamStatus:
                 if defer_header:
                     self._deferred_header = leading + out + "\n"
                     return
-                sys.stdout.write(leading + out + "\n")
-                sys.stdout.flush()
+                with transcript.only("details"):
+                    sys.stdout.write(leading + out + "\n")
+                    sys.stdout.flush()
             elif leading:
-                sys.stdout.write(leading)
-                sys.stdout.flush()
+                with transcript.only("details"):
+                    sys.stdout.write(leading)
+                    sys.stdout.flush()
 
     def _spin(self):
         i = 0
@@ -289,8 +292,9 @@ class StreamStatus:
         # arrived, so the label is earned — print it now, ahead of the first
         # streamed chunk (this runs synchronously before renderer.feed).
         if getattr(self, "_deferred_header", None):
-            sys.stdout.write(self._deferred_header)
-            sys.stdout.flush()
+            with transcript.only("details"):       # the chat view has a header of its own
+                sys.stdout.write(self._deferred_header)
+                sys.stdout.flush()
             self._deferred_header = None
         if self._tui_spin:
             # Keep the toolbar segment alive through streaming — the toolbar

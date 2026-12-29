@@ -2083,6 +2083,19 @@ def _safe_close(response):
 
 # ── Text utilities ─────────────────────────────────────────────────────
 
+def _calls_for_show(tool_calls):
+    """[(name, args)] for the screen; arguments that do not parse are {}."""
+    out = []
+    for call in tool_calls:
+        try:
+            args = json.loads(call["function"]["arguments"] or "{}")
+        except Exception:  # noqa: BLE001 - it is only a caption
+            args = {}
+        name = _registry.resolve(_get_tc_name(call)) or _get_tc_name(call)
+        out.append((name, args if isinstance(args, dict) else {}))
+    return out
+
+
 _THINK_TAG_RE = re.compile(r'</?think>|<\|channel>thought\n.*?<channel\|>', re.DOTALL)
 
 
@@ -3783,7 +3796,8 @@ class _Session:
             _ivr = _config.get("interactive") if isinstance(_config, dict) else None
             if not isinstance(_ivr, dict) or _ivr.get("live_input", True):
                 import transcript as _transcript
-                self._recorder = _transcript.install()
+                _view = _ivr.get("view", "chat") if isinstance(_ivr, dict) else "chat"
+                self._recorder = _transcript.install("details" if _view == "details" or self.verbose else "chat")
 
         _adv = self._adv_eff if isinstance(getattr(self, "_adv_eff", None), dict) else {}
         _emit("on_session_start", {
@@ -4096,6 +4110,8 @@ class _Session:
                 )
                 _UNSENT["text"] = getattr(self.tui_session, "unsent", None)
                 _cb = _tuimod.TuiCallbacks(self.tui_session, verbose=getattr(_cb, "verbose", False))
+                if self.continue_mode:
+                    _cb.seed(self.conversation_history)
                 # Idle-wake (app.exit from a monitor thread) is only for the default
                 # blocking loop. Concurrent mode consumes monitor pings from the
                 # queue directly (queue.get wakes on any enqueue), so registering
@@ -4138,7 +4154,7 @@ class _Session:
             self.log.info("RESTART: resuming with the configured prompt (%d chars)", len(_resume_text))
             self._resume_run = True
         elif self._resume_run:
-            _emit("on_notice", "info", "[Going on with the turn the restart cut off; esc-esc stops it]")
+            _emit("on_notice", "info", "Going on with the turn the restart cut off; esc-esc stops it")
             self.log.info("RESTART: going on with the turn it cut off")
 
     def _run_resumed(self):
@@ -4306,7 +4322,8 @@ class _Session:
             self._live_in = _live.LiveInput(self.tui_session, monitor_bus, self.log, recorder=self._recorder,
                                        cancel=cancel_request,
                                        restart=lambda reason: _request_restart(by="command", reason=reason),
-                                       command=lambda line: _command_while_working(line))
+                                       command=lambda line: _command_while_working(line),
+                                       ran=lambda: _emit("on_run_end"))
 
             def _slash_ctx():
                 def _refresh_cb_log(new_log):
@@ -6766,6 +6783,7 @@ class _Run:
         _emit("on_assistant_text", self.full_content)
         _act.response_text(self.full_content)
         self.tool_calls = [self.tool_calls_by_index[i] for i in sorted(self.tool_calls_by_index)] if self.tool_calls_by_index else []
+        _emit("on_reply", self.full_content, _calls_for_show(self.tool_calls))
 
         # A response cut off by max_tokens or the wall leaves its last tool call with
         # half-written arguments. Executing it would act on a fragment, and storing it

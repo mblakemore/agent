@@ -591,7 +591,7 @@ class TestSessionStartBanner(unittest.TestCase):
 
     def _src(self):
         import inspect
-        return inspect.getsource(callbacks.TerminalCallbacks.on_session_start)
+        return inspect.getsource(callbacks.TerminalCallbacks._session_banner)
 
     def test_title_uses_heading_token(self):
         """Title uses the HEADING token (== SKY) for contrast against the

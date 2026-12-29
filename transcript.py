@@ -21,6 +21,7 @@ import re
 import sys
 import threading
 from collections import OrderedDict, deque
+from contextlib import contextmanager
 
 import theme
 
@@ -90,17 +91,84 @@ class Transcript:
         return "\n".join(out) + ("\n" if not self._cur else "")
 
 
-class Recorder:
-    """A ``sys.stdout`` stand-in that records every write into ``transcript``."""
+_channel = threading.local()
 
-    def __init__(self, transcript: Transcript, target):
+
+@contextmanager
+def only(view: str):
+    """What this thread prints in the body belongs to one view ("chat" or "details"). Anything
+    printed outside of it is in both. Without two views it changes nothing."""
+    was = getattr(_channel, "view", None)
+    _channel.view = was or view         # inside a details-only block all of it is
+    try:
+        yield
+    finally:
+        _channel.view = was
+
+
+def channel() -> str | None:
+    return getattr(_channel, "view", None)
+
+
+class Recorder:
+    """A ``sys.stdout`` stand-in that records every write into ``transcript``.
+
+    With a ``chat`` transcript there are two views of the session. Both are always recorded;
+    the terminal gets the ``active`` one, and ``reprint`` puts the other on it."""
+
+    def __init__(self, transcript: Transcript, target, chat: Transcript | None = None):
         self.transcript = transcript
+        self.chat = chat
+        self.active = "details"
         self.target = target
         self.real = target          # the terminal, for the reprint itself
+        self._held = False          # recorded only: a reprint is about to show it
+        self._lock = threading.RLock()
 
     def write(self, text):
-        self.transcript.write(text)
-        return self.target.write(text)
+        if self.chat is None:
+            self.transcript.write(text)
+            return self.target.write(text)
+        with self._lock:
+            view = self.record(text)
+            if self._held or (view is not None and view != self.active):
+                return len(text)
+            self.target.write(self._shown(text))
+        return len(text)
+
+    def record(self, text):
+        """Into the record(s) without printing; returns the view it belongs to, None for both."""
+        view = channel() if self.chat is not None else "details"
+        if view != "chat":
+            self.transcript.write(text)
+        if view != "details":
+            self.chat.write(text)
+        return view
+
+    def _shown(self, text):
+        if self.active != "chat":
+            return text
+        import chat_view
+        return chat_view.wrapped(text)
+
+    def hold(self):
+        """Stop printing (not recording) until ``reprint``."""
+        with self._lock:
+            self._held = True
+
+    def reprint(self, width, view=None):
+        """Clear the terminal and its scrollback and write a view's record for ``width``."""
+        with self._lock:
+            if view is not None and self.chat is not None:
+                self.active = view
+            if self.active == "chat":
+                import chat_view
+                text = chat_view.wrapped(self.chat.render(width), width)
+            else:
+                text = self.transcript.render(width)
+            self.real.write("\x1b[H\x1b[2J\x1b[3J" + text)
+            self.real.flush()
+            self._held = False
 
     def flush(self):
         return self.target.flush()
@@ -110,13 +178,15 @@ class Recorder:
 
 
 _current: Transcript | None = None
+_two_views: Recorder | None = None
 
 
-def install() -> Recorder | None:
-    """Start recording ``sys.stdout``. Returns the recorder, or None when stdout
+def install(view: str | None = None) -> Recorder | None:
+    """Start recording ``sys.stdout``; with ``view`` ("chat" or "details") both views, that one
+    showing. Returns the recorder, or None when stdout
     is not a terminal. prompt_toolkit's output must already be bound to the real
     stdout, or its screen painting would be recorded too."""
-    global _current
+    global _current, _two_views
     if isinstance(sys.stdout, Recorder):
         return sys.stdout
     if not getattr(sys.stdout, "isatty", lambda: False)():
@@ -127,7 +197,9 @@ def install() -> Recorder | None:
     except Exception:  # noqa: BLE001 — no prompt_toolkit: nothing to keep apart
         pass
     _current = Transcript()
-    rec = Recorder(_current, sys.stdout)
+    rec = Recorder(_current, sys.stdout, Transcript() if view else None)
+    rec.active = view or "details"
+    _two_views = rec if view else None
     sys.stdout = rec
     return rec
 
@@ -135,6 +207,11 @@ def install() -> Recorder | None:
 def note_fit(fitted: str, original: str) -> None:
     if _current is not None:
         _current.note_fit(fitted, original)
+
+
+def views() -> Recorder | None:
+    """The recorder when the session has both views."""
+    return _two_views
 
 
 def current() -> Transcript | None:

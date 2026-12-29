@@ -43,7 +43,8 @@ def _cmd_help(ctx: SimpleNamespace, args: str) -> None:
         "  /system [text|clear] — show, set or clear your own system prompt",
         "  /agent         — scaffold an agent identity (AGENT.md + state tree) here",
         "  /alias         — install an `agent` shell alias for this checkout",
-        "  /verbose       — toggle compact/full tool output",
+        "  /view [chat|details] — the chat, or every step in detail (F5)",
+        "  /verbose       — toggle compact/full tool output (in the details)",
         "  /tools [N|all] — show buffered tool calls (default: all; N = last N only)",
         "  /tools list|search WORDS|load NAMES|core|defer|hide NAME [--save] — the lazy-tool tiers",
         "  /skill [list|NAME|reload] — the skills (instruction files); NAME loads one next turn",
@@ -232,6 +233,20 @@ def _cmd_verbose(ctx: SimpleNamespace, args: str) -> None:
         ctx.cb.verbose = not getattr(ctx.cb, "verbose", False)
         state = "on" if ctx.cb.verbose else "off"
         safe_cb(ctx.cb, "on_notice", "info", f"verbose mode {state}")
+        if ctx.cb.verbose and hasattr(type(ctx.cb), "set_view") and getattr(ctx.cb, "chat", None) is not None:
+            ctx.cb.set_view("details")      # the chat has no tool output to show more of
+
+
+def _cmd_view(ctx: SimpleNamespace, args: str) -> None:
+    """`/view` switches between the chat and the details, `/view chat|details` picks one."""
+    to = args.strip().lower()
+    if to not in ("", "chat", "details"):
+        safe_cb(ctx.cb, "on_notice", "warn", f"usage: /view [chat|details] — got: {args!r}")
+        return
+    if not hasattr(type(ctx.cb), "set_view"):
+        safe_cb(ctx.cb, "on_notice", "warn", "/view needs the interactive terminal UI")
+        return
+    ctx.cb.set_view(to or None)
 
 
 _TOOLS_VERBS = ("list", "search", "load", "core", "defer", "hide")
@@ -524,6 +539,7 @@ _COMMANDS: dict[str, Callable[[SimpleNamespace, str], None]] = {
     "/system": _cmd_system,
     "/alias": _cmd_alias,
     "/verbose": _cmd_verbose,
+    "/view": _cmd_view,
     "/tools": _cmd_tools,
     "/skill": _cmd_skill,
     "/autoupdates": _cmd_autoupdates,

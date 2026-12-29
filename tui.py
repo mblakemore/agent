@@ -41,6 +41,7 @@ import auto_update
 import paint
 import telemetry
 import theme as _theme
+import transcript
 from callbacks import TerminalCallbacks
 
 
@@ -132,6 +133,7 @@ _SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/model",   "pick a different model"),
     ("/system",  "show, set or clear your own system prompt"),
     ("/autoupdates", "automatic updates: on|off, every 6h, restart on|off"),
+    ("/view",    "switch between the chat and every step in detail (F5)"),
     ("/verbose", "toggle compact/full tool output"),
     ("/tools",   "show buffered tool calls — /tools N or /tools all"),
 ]
@@ -235,6 +237,7 @@ if _AVAILABLE:
         on_status: Callable[[], None] | None = None,
         on_ask: Callable[[], None] | None = None,
         on_last: Callable[[], None] | None = None,
+        on_view: Callable[[], None] | None = None,
     ) -> KeyBindings:
         kb = KeyBindings()
 
@@ -264,6 +267,11 @@ if _AVAILABLE:
             @kb.add("f4")
             def _(event) -> None:
                 on_last()
+
+        if on_view is not None:         # F5: the chat, or every step in detail
+            @kb.add("f5")
+            def _(event) -> None:
+                on_view()
 
         if enable_cancel:
             # Concurrent-input mode owns the keyboard continuously, so the
@@ -333,6 +341,7 @@ if _AVAILABLE:
             self._ask_status = ask_status
             self._asking = threading.Lock()
             self.reading = False        # the F4 view is open
+            self._switching = threading.Lock()
             self.summary_state = summary_state
             self.config = config
             self.ctx_size = ctx_size
@@ -364,6 +373,7 @@ if _AVAILABLE:
                     on_status=self.show_status if status_text is not None else None,
                     on_ask=self.ask_status if ask_status is not None else None,
                     on_last=self.show_last_message,
+                    on_view=self.switch_view,
                 ),
                 completer=LlmboxCompleter(),
                 complete_while_typing=False,
@@ -452,17 +462,62 @@ if _AVAILABLE:
             """Clear the screen and scrollback and write the transcript for the
             current width. Runs inside run_in_terminal: the prompt is erased
             first and drawn again below the reprint."""
-            import transcript
             rec = sys.stdout if isinstance(sys.stdout, transcript.Recorder) else None
-            record = transcript.current()
-            if rec is None or record is None:
+            if rec is None or transcript.current() is None:
                 return
+            rec.reprint(self._columns())
+
+        def _columns(self) -> int:
             try:
-                width = self._session.app.output.get_size().columns
+                return self._session.app.output.get_size().columns
             except Exception:
-                width = 80
-            rec.real.write("\x1b[H\x1b[2J\x1b[3J" + record.render(width))
-            rec.real.flush()
+                return 80
+
+        # -- the two views ---------------------------------------------
+
+        def view(self) -> str | None:
+            """"chat" or "details"; None when the session has only the one."""
+            rec = transcript.views()
+            return rec.active if rec is not None else None
+
+        def switch_view(self, to: str | None = None, wait: bool = False) -> None:
+            """F5, /view: put the other view of the session (or ``to``) on the screen."""
+            rec = transcript.views()
+            if rec is None:
+                threading.Thread(target=self._notice, daemon=True, args=(
+                    "there is one view here: the chat view needs the live input line",)).start()
+                return
+            t = threading.Thread(target=self._switch_view, args=(rec, to), name="view-key", daemon=True)
+            t.start()
+            if wait:
+                t.join(5)
+
+        def _switch_view(self, rec, to) -> None:
+            with self._switching:
+                to = to or ("details" if rec.active == "chat" else "chat")
+                if to == rec.active:
+                    return
+                rec.hold()                  # from here on output is recorded, not printed
+                done = threading.Event()
+
+                def show():
+                    if not done.is_set():
+                        done.set()
+                        rec.reprint(self._columns(), to)
+                try:
+                    # What the old view printed may still be queued behind the prompt.
+                    queue = getattr(rec.target, "_flush_queue", None)
+                    end = time.monotonic() + 1.0
+                    while queue is not None and not queue.empty() and time.monotonic() < end:
+                        time.sleep(0.01)
+                    time.sleep(0.03)
+                    app = self._session.app
+                    if app.is_running and app.loop is not None:
+                        from prompt_toolkit.application import run_in_terminal
+                        app.loop.call_soon_threadsafe(lambda: run_in_terminal(show))
+                        done.wait(1.0)
+                finally:
+                    show()                  # no prompt running, or it ended meanwhile
 
         @staticmethod
         def _plain(text: str, limit: int) -> str:
@@ -508,6 +563,9 @@ if _AVAILABLE:
                 if act is None:
                     return [("class:prompt", "\nYou: ")]
                 label, t0 = act
+                if self.view() == "chat":
+                    import chat_view
+                    label = chat_view.label(label)
                 elapsed = time.monotonic() - t0
                 try:
                     width = os.get_terminal_size().columns
@@ -823,7 +881,8 @@ if _AVAILABLE:
             # Escape anything user/config-controlled that lands in HTML() —
             # expat treats a stray & or < as fatally as the ESC byte above.
             cwd = html.escape(Path(os.getcwd()).name or "/")
-            model = html.escape(self.config.get("llm", {}).get("model", "?"))
+            # A local model is named by its path; the file name says it.
+            model = html.escape(os.path.basename(str(self.config.get("llm", {}).get("model", "?")).rstrip("/")) or "?")
             verbose = bool(getattr(self.cb, "verbose", False))
 
             verbose_segment = (
@@ -842,7 +901,8 @@ if _AVAILABLE:
 
             # Right-aligned hint: minimal in-bar reminder of the two
             # keys an operator most often needs.
-            right_hint = "F2 status  │  F3 ask  │  F4 last message  │  esc·esc cancel  │  /help "
+            other = {"chat": "F5 details  │  ", "details": "F5 chat  │  "}.get(self.view() or "", "")
+            right_hint = f"F2 status  │  F3 ask  │  F4 last message  │  {other}esc·esc cancel  │  /help "
             right = (
                 f'<style fg="{_BAR_FG_HEX}" bg="{_BAR_BG_HEX}">{right_hint}</style>'
             )
@@ -916,6 +976,65 @@ if _AVAILABLE:
             # on_stream_chunk buffers here and emits complete lines only.
             self._stream_buf = ""
             self._md = paint.Markdown()
+            self._in_tools = False
+            self.chat = None                # the chat view, when the session records both
+            if transcript.views() is not None:
+                import chat_view
+                self.chat = chat_view.ChatView()
+
+        # -- the two views -----------------------------------------------
+
+        def set_view(self, to: str | None = None) -> None:
+            self.tui.switch_view(to)
+
+        def seed(self, history) -> None:
+            """A resumed session: its last messages go into both records, not on the screen."""
+            rec = transcript.views()
+            if rec is None or not history:
+                return
+            import chat_view
+            past = chat_view.replay(history)
+            if past:
+                rec.record(past + "\n\n")
+
+        def on_thinking(self, text: str) -> None:
+            self._in_tools = False
+            if self.chat is not None:
+                self.chat.thinking(text)
+            with transcript.only("details"):
+                super().on_thinking(text)
+
+        def on_reply(self, text: str, calls: list) -> None:
+            self._in_tools = False
+            if self.chat is not None:
+                self.chat.reply_done(text, calls)
+
+        def on_run_end(self) -> None:
+            if self.chat is not None:
+                self.chat.run_end()
+
+        def on_tool_batch_start(self, count: int) -> None:
+            self._in_tools = True           # what streams now is a tool's (think), not the reply
+            with transcript.only("details"):
+                super().on_tool_batch_start(count)
+
+        def on_tool_start(self, name: str, args: dict) -> None:
+            with transcript.only("details"):
+                super().on_tool_start(name, args)
+
+        def on_tool_result(self, name: str, args: dict, result: str, is_error: bool) -> None:
+            with transcript.only("details"):
+                super().on_tool_result(name, args, result, is_error)
+            if self.chat is not None:
+                self.chat.tool_result(name, is_error)
+
+        def on_notice(self, level: str, msg: str) -> None:
+            # "[…]" at the info level is the engine talking to itself (design system § 2.6).
+            if level == "info" and (not msg.strip() or msg.lstrip().startswith("[")):
+                with transcript.only("details"):
+                    super().on_notice(level, msg)
+            else:
+                super().on_notice(level, msg)
 
         # -- live-input streaming (defect #2) --------------------------
 
@@ -937,6 +1056,12 @@ if _AVAILABLE:
             if not self._live_app_active():
                 super().on_stream_chunk(text)
                 return
+            if self.chat is not None and not self._in_tools:
+                self.chat.text(text)
+            with transcript.only("details"):
+                self._stream_details(text)
+
+        def _stream_details(self, text: str) -> None:
             # patch_stdout renders by erase-prompt → write → redraw-prompt:
             # only text ending in "\n" survives in scrollback. Buffer the
             # stream and emit whole lines; the final partial line is
@@ -968,6 +1093,8 @@ if _AVAILABLE:
             Escapes/control chars stripped (prompt fragments must be plain);
             capped to the last 4000 chars against pathological render cost.
             """
+            if self.chat is not None and self.tui.view() == "chat":
+                return self.chat.partial
             partial = _theme.strip_ansi(self._stream_buf)
             partial = "".join(ch for ch in partial if ch >= " " or ch == "\t")
             return partial[-4000:]
@@ -975,17 +1102,21 @@ if _AVAILABLE:
         def on_assistant_text(self, text: str) -> None:
             # End of turn: the base class skips re-printing streamed text
             # without touching _print, so flush the tail explicitly here.
-            self._flush_stream_buf()
-            self._md.reset()            # a code block left open ends with its reply
-            super().on_assistant_text(text)
+            with transcript.only("details"):
+                self._flush_stream_buf()
+                self._md.reset()        # a code block left open ends with its reply
+                super().on_assistant_text(text)
 
         def _print(self, text: str = "", end: str = "\n") -> None:
             # All non-stream output funnels through here — flushing the
             # stream buffer first guarantees scrollback ordering (partial
             # response line lands before the notice/tool header that
             # interrupted it).
-            self._flush_stream_buf()
-            self._release_call()
+            if self.chat is not None and transcript.channel() is None:
+                self.chat.flush()
+            with transcript.only("details"):
+                self._flush_stream_buf()
+                self._release_call()
             if _prompt_is_active():
                 from prompt_toolkit.patch_stdout import patch_stdout
                 with patch_stdout(raw=True):
@@ -999,11 +1130,31 @@ if _AVAILABLE:
             self.tui.clear_cancelling()
             super().on_cancelled(where)
 
+        def _release_call(self, outcome: str = "") -> bool:
+            with transcript.only("details"):
+                return super()._release_call(outcome)
+
         def on_session_start(self, info: dict) -> None:
             # Base banner already renders main+summary. TUI key hints now
             # live in the bottom-toolbar right-align so they don't take
             # up a line in the scrollback.
             super().on_session_start(info)
+
+
+    def _details_only(name):
+        base = getattr(TerminalCallbacks, name)
+
+        def method(self, *a, **k):
+            with transcript.only("details"):
+                return base(self, *a, **k)
+        method.__name__ = name
+        return method
+
+    # The engine's own housekeeping: nothing a conversation needs to show.
+    for _hook in ("on_summary_start", "on_summary_done", "on_summary_ready", "on_auto_nudge", "on_tool_recovery",
+                  "on_forced_think", "on_hallucination_stripped", "on_context_recovery", "on_tool_skip",
+                  "on_overtime"):
+        setattr(TuiCallbacks, _hook, _details_only(_hook))
 
 
 else:  # prompt_toolkit not installed — provide stubs that fail clearly

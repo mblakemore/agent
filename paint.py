@@ -330,3 +330,41 @@ class Markdown:
         if m:
             return m.group(1) + theme.c(LILAC, m.group(2)) + m.group(3) + _inline(m.group(4))
         return _inline(text)
+
+
+def plain_markdown(text):
+    """``text`` without the marks for bold and code, for a line that is not rendered."""
+    return re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"\1", str(text)).replace("`", "")
+
+
+_SGR = re.compile(r"(\x1b\[[0-9;]*m)")
+_HANG = re.compile(r"^\s*(?:[-*+•→▌]|\d+[.)])\s+|^\s+")
+
+
+def wrap_line(line, width):
+    """One coloured line broken at spaces into rows of at most ``width`` columns. The rows after
+    the first line up with the text behind a bullet or an arrow."""
+    plain = _SGR.sub("", line)
+    if len(plain) * 2 <= width:
+        return line
+    import message_view             # it needs prompt_toolkit, as the views do
+    hang = _HANG.match(plain)
+    spans = message_view._spans(plain, width, " " * min(len(hang.group()), width // 2) if hang else "")
+    if len(spans) < 2:
+        return line
+    chars, active = [], ""          # every visible character with the colours it has
+    for part in _SGR.split(line):
+        if _SGR.fullmatch(part):
+            active = "" if part in ("\x1b[0m", "\x1b[m") else active + part
+        else:
+            chars += [(active, ch) for ch in part]
+    rows = []
+    for indent, a, b in spans:
+        row, was = indent, ""
+        for style, ch in chars[a:b]:
+            if style != was:
+                row += ("\x1b[0m" if was else "") + style
+                was = style
+            row += ch
+        rows.append(row + ("\x1b[0m" if was else ""))
+    return "\n".join(rows)

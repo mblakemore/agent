@@ -28,7 +28,7 @@ class LiveInput:
     typed while `busy` (the agent works) and says whether it is dealt with; if not, it waits on
     the bus."""
 
-    def __init__(self, tui_session, bus, log, *, recorder=None, cancel=None, restart=None, command=None, patch_stdout=None):
+    def __init__(self, tui_session, bus, log, *, recorder=None, cancel=None, restart=None, command=None, ran=None, patch_stdout=None):
         self.session = tui_session
         self.bus = bus
         self.log = log
@@ -36,6 +36,7 @@ class LiveInput:
         self.cancel = cancel or (lambda: None)
         self.restart = restart
         self.command = command
+        self.ran = ran or (lambda: None)    # after every `working()` body
         self.busy = False
         if patch_stdout is None:
             from prompt_toolkit.patch_stdout import patch_stdout
@@ -62,6 +63,7 @@ class LiveInput:
             yield
         finally:
             self.busy = False
+            self.ran()
 
     def join(self, timeout=None):
         if self.thread is not None:
@@ -115,7 +117,7 @@ class LiveInput:
                         return
                     if recorder is not None and line != BORROW_MARK:
                         # prompt_toolkit paints the accepted line itself
-                        recorder.transcript.write(
+                        recorder.record(
                             "\n" + theme.c(theme.MINT, "You: ") + line + "\n")
                     if line == BORROW_MARK:
                         # Main thread borrowed the terminal for an interactive command —

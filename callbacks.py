@@ -95,6 +95,14 @@ class NullCallbacks:
         """The model's thinking, once it is complete and before what it led to."""
         return None
 
+    def on_reply(self, text: str, calls: list) -> None:
+        """The whole reply with the [(name, args)] of its tool calls, before they run."""
+        return None
+
+    def on_run_end(self) -> None:
+        """The agent has answered, or was stopped, and waits for the next message."""
+        return None
+
     # --- tool loop -----------------------------------------------------
     def on_tool_batch_start(self, count: int) -> None:
         return None
@@ -252,6 +260,17 @@ class TerminalCallbacks(NullCallbacks):
         self._boot_lines_printed += 1
 
     def on_session_start(self, info: dict) -> None:
+        if transcript.views() is not None:
+            import chat_view
+            with transcript.only("chat"):
+                sys.stdout.write(theme.cursor_up_clear(self._boot_lines_printed))
+                print(chat_view.ChatView.banner(info), flush=True)
+            with transcript.only("details"):
+                self._session_banner(info)
+            return
+        self._session_banner(info)
+
+    def _session_banner(self, info: dict) -> None:
         # Erase pre-banner boot-progress lines so the banner shows clean.
         # cursor_up_clear() is a no-op when piping (NO_COLOR / non-TTY), so
         # CICD logs see all the lines plus the banner — only interactive
