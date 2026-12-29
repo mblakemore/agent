@@ -48,6 +48,7 @@ def _cmd_help(ctx: SimpleNamespace, args: str) -> None:
         "  /tools list|search WORDS|load NAMES|core|defer|hide NAME [--save] — the lazy-tool tiers",
         "  /skill [list|NAME|reload] — the skills (instruction files); NAME loads one next turn",
         "  /autoupdates [on|off] — turn automatic updates of agent.py on or off",
+        "  /autoupdates every 30m|6h|1d — how often to check; restart on|off — restart by itself after one",
         "  /restart [reason] — restart the agent process with -c: same session, new code",
         "  /phase         — show current phase checkpoint",
         "  exit/quit      — end the session",
@@ -465,26 +466,37 @@ def _cmd_setup(ctx: SimpleNamespace, args: str) -> None:
 
 
 def _cmd_autoupdates(ctx: SimpleNamespace, args: str) -> None:
-    """`/autoupdates` flips automatic updates, `/autoupdates on|off` sets them. Persisted to
+    """`/autoupdates` flips automatic updates, `on|off` sets them, `every 30m` sets how often to
+    check, `restart on|off` whether a new version takes over by itself. Persisted to
     .agent/config.json; the background checks follow at once (auto_update.switch)."""
     import auto_update as U
     prefs = ctx.config.get("preferences") or {}
-    word = args.lower()
-    if word not in ("", "on", "off"):
-        safe_cb(ctx.cb, "on_notice", "warn", f"usage: /autoupdates [on|off] — got: {args!r}")
+    words = args.lower().split()
+    on, hours, restart = prefs.get("auto_update") is True, U.hours_of(prefs), prefs.get("auto_update_restart") is True
+    key = "auto_update"
+    if len(words) == 2 and words[0] == "every" and U.parse_interval(words[1]) is not None:
+        key, hours = "auto_update_hours", U.parse_interval(words[1])
+    elif len(words) == 2 and words[0] == "restart" and words[1] in ("on", "off"):
+        key, restart = "auto_update_restart", words[1] == "on"
+    elif not words or words in (["on"], ["off"]):
+        on = words == ["on"] if words else not on
+    else:
+        safe_cb(ctx.cb, "on_notice", "warn",
+                f"usage: /autoupdates [on|off] | every 30m|6h|1d|0 | restart on|off — got: {args!r}")
         return
-    on = word == "on" if word else prefs.get("auto_update") is not True
     if on and not U.available():
         safe_cb(ctx.cb, "on_notice", "warn",
                 "agent.py is not running from a git checkout, so it cannot update itself")
         return
-    hours = U.hours_of(prefs)
-    ctx.set_auto_update(on)
-    U.switch(on, hours)
-    when = "at each start" + (f" and every {hours:g} hours while running" if hours > 0 else "")
-    safe_cb(ctx.cb, "on_notice", "success",
-            f"automatic updates {'on: ' + when if on else 'off'} (persisted to ./.agent/config.json)")
-    ctx.log.info("Automatic updates turned %s via /autoupdates", "on" if on else "off")
+    ctx.set_auto_update({"auto_update": on, "auto_update_hours": hours, "auto_update_restart": restart}[key], key)
+    if key != "auto_update_restart" and (on or key == "auto_update"):
+        U.switch(on, hours)
+    text = "on: at each start" + (f" and every {U.interval_text(hours)} while running" if hours > 0 else "")
+    text += "; restarts by itself when a new version is in" if restart else "; /restart to use a new version"
+    if not on:
+        text = "off" + ("" if key == "auto_update" else " (the setting counts once they are on: /autoupdates on)")
+    safe_cb(ctx.cb, "on_notice", "success", f"automatic updates {text} (persisted to ./.agent/config.json)")
+    ctx.log.info("Automatic updates via /autoupdates: on=%s hours=%g restart=%s", on, hours, restart)
 
 
 def _cmd_restart(ctx: SimpleNamespace, args: str) -> None:

@@ -233,6 +233,9 @@ DEFAULTS = {
         "auto_update": False,
         # With auto_update: hours between background fetches while a session runs. 0 = none.
         "auto_update_hours": 6,
+        # With auto_update: restart by itself (same session, `-c`) once a new version is in,
+        # between two turns or at an idle prompt, and never while a background command runs.
+        "auto_update_restart": False,
         # T5.14 Option B — when true, the framework prepends a system-prompt
         # directive recommending file(action='edit') over heredoc rewrites
         # for existing-file modifications. Off by default so existing agents
@@ -763,7 +766,8 @@ def set_system_prompt(text):
     return persist_value("preferences", "system_prompt", text)
 
 
-def set_auto_update(on):
-    """Set ``preferences.auto_update`` for this session and in ``./.agent/config.json``."""
-    _cfg().setdefault("preferences", {})["auto_update"] = on
-    return persist_value("preferences", "auto_update", on)
+def set_auto_update(value, key="auto_update"):
+    """Set ``preferences.auto_update`` (or ``auto_update_hours``, ``auto_update_restart``) for
+    this session and in ``./.agent/config.json``."""
+    _cfg().setdefault("preferences", {})[key] = value
+    return persist_value("preferences", key, value)

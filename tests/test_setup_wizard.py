@@ -960,6 +960,24 @@ class TestWelcomeUpdate(unittest.TestCase):
         self.assertNotIn("auto_update", self._run("", on)[1].get("preferences", {}))
         self.assertIs(self._run("7", on)[1]["preferences"]["auto_update"], False)
 
+    def _ask(self, answers, prefs=None):
+        left, said = list(answers), []
+        got = W._update_questions(prefs or {}, lambda _p="": left.pop(0), said.append)
+        self.assertEqual(left, [])
+        return got
+
+    def test_it_asks_how_often_and_whether_to_restart(self):
+        self.assertEqual(self._ask(["", ""]), {})               # the defaults: nothing to write
+        self.assertEqual(self._ask(["30m", "y"]), {"auto_update_hours": 0.5, "auto_update_restart": True})
+        self.assertEqual(self._ask(["often", "1d", ""]), {"auto_update_hours": 24})
+        on = {"auto_update_hours": 0.5, "auto_update_restart": True}
+        self.assertEqual(self._ask(["", ""], on), {})
+        self.assertEqual(self._ask(["6h", "n"], on), {"auto_update_hours": 6, "auto_update_restart": False})
+
+    def test_it_asks_only_when_updates_are_on(self):
+        self.assertNotIn("check for updates every", self._run("")[2])
+        self.assertIn("AUTOMATIC UPDATES", self._run("7")[2])
+
     def test_not_offered_outside_a_git_checkout(self):
         self.assertNotIn("automatically at startup", self._run("", git=False)[2])
 

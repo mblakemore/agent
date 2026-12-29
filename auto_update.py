@@ -22,6 +22,7 @@ import contextlib
 import importlib
 import logging
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,7 @@ ROOT = Path(__file__).resolve().parent
 MARK = "AGENTPY_UPDATED"        # set for the re-executed process: "<old>..<new>"
 FETCH_TIMEOUT_S = 15
 LOOK_S = 600                    # between looks at the checkout (local, cheap); fetches are rarer
+MIN_HOURS = 5 / 60              # a shorter interval is taken as this one
 APPLIED = "Updates applied, use /restart"
 WAITING = "Update available, use /restart"
 
@@ -420,6 +422,28 @@ def hours_of(prefs):
     return hours if isinstance(hours, (int, float)) else 6
 
 
+def parse_interval(text):
+    """"30m", "6h", "1d", "2" (hours) or "0" (never) as hours; None when it is none of these."""
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(m|mins?|minutes?|h|hours?|d|days?)?", str(text).strip().lower())
+    if not m:
+        return None
+    hours = float(m[1]) * {"m": 1 / 60, "h": 1, "d": 24}[(m[2] or "h")[0]]
+    hours = max(MIN_HOURS, hours) if hours > 0 else 0
+    return int(hours) if hours == int(hours) else round(hours, 4)
+
+
+def interval_text(hours, short=False):
+    """6 -> "6 hours" ("6h"), 0.5 -> "30 minutes" ("30m")."""
+    n, unit = (hours, "hour") if hours >= 1 else (round(hours * 60), "minute")
+    return f"{n:g}{unit[0]}" if short else f"{n:g} {unit}{'' if n == 1 else 's'}"
+
+
+def restart_wanted(prefs):
+    """A new version is on disk and the user lets it take over by itself. Not for an update
+    that has a question for them: that waits for a restart of theirs."""
+    return _notice == APPLIED and prefs.get("auto_update") is True and prefs.get("auto_update_restart") is True
+
+
 def began():
     """Remember the commit this process runs. Called at every start at a terminal: updates may
     be turned on later, when the checkout has already moved."""
@@ -456,7 +480,7 @@ def watch(hours):
             if not _code_moved(started):    # else they would come from the newer version
                 _load_the_rest()
         while not _stop.is_set():
-            _wake.wait(LOOK_S)
+            _wake.wait(min(LOOK_S, max(60, _hours * 3600)) if _hours > 0 else LOOK_S)
             _wake.clear()
             if not _stop.is_set() and not _paused:
                 look(started, _hours)

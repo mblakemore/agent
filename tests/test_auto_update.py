@@ -376,7 +376,7 @@ def command(line, prefs):
     from types import SimpleNamespace
     from unittest import mock
     ctx = SimpleNamespace(cb=mock.MagicMock(), log=mock.MagicMock(), config={"preferences": prefs},
-                          set_auto_update=lambda on: prefs.update(auto_update=on))
+                          set_auto_update=lambda v, key="auto_update": prefs.update({key: v}))
     assert commands.handle_command(line, ctx)
     return ctx.cb.on_notice.call_args.args
 
@@ -486,3 +486,87 @@ def test_the_footer_shows_it(monkeypatch, columns):
     assert ("enter submit" in line) == (columns == 160)
     if columns == 60:
         assert len(line.rstrip()) <= 60
+
+
+# ── the interval, and the restart that needs no one ───────────────────────────
+
+@pytest.mark.parametrize("text,hours", [("30m", 0.5), ("6h", 6), ("1d", 24), ("2", 2), ("90 min", 1.5), ("0", 0),
+                                        ("1m", U.MIN_HOURS), ("soon", None), ("", None), ("-1", None), ("5x", None)])
+def test_intervals(text, hours):
+    got = U.parse_interval(text)
+    assert got == (hours if hours is None else pytest.approx(hours, abs=1e-3))
+
+
+@pytest.mark.parametrize("text", ["5m", "20m", "30m", "1h", "6h"])
+def test_an_interval_is_shown_as_it_was_typed(text):
+    assert U.interval_text(U.parse_interval(text), short=True) == text
+
+
+def test_the_command_sets_the_interval_and_the_restart(bg):
+    prefs = {"auto_update": True}
+    assert "every 30 minutes" in command("/autoupdates every 30m", prefs)[1]
+    assert prefs["auto_update_hours"] == 0.5 and U._hours == 0.5
+    assert "restarts by itself" in command("/autoupdates restart on", prefs)[1]
+    assert prefs == {"auto_update": True, "auto_update_hours": 0.5, "auto_update_restart": True}
+    command("/autoupdates restart off", prefs)
+    assert prefs["auto_update_restart"] is False
+    for bad in ("every", "every soon", "restart", "restart maybe", "on off"):
+        assert command("/autoupdates " + bad, prefs)[0] == "warn"
+    off = {}
+    assert "once they are on" in command("/autoupdates every 1h", off)[1]
+    assert off == {"auto_update_hours": 1} and "auto_update" not in off
+
+
+@pytest.fixture
+def ready(monkeypatch):
+    """A new version is in and everything allows the restart."""
+    state = dict(agent._RESTART)
+    agent._RESTART.update(requested=False, by="", recent=[], cut=False)
+    monkeypatch.setattr(U, "_notice", U.APPLIED)
+    monkeypatch.setitem(sys.modules, "auto_update", U)
+    prefs = {**agent._config["preferences"], "auto_update": True, "auto_update_restart": True}
+    monkeypatch.setattr(agent, "_config", {**agent._config, "preferences": prefs})
+    monkeypatch.setattr(agent, "_live_background_work", lambda: [])
+    monkeypatch.setattr(agent, "_UNSENT", {"text": lambda: " "})
+    yield monkeypatch
+    agent._RESTART.clear()
+    agent._RESTART.update(state)
+
+
+@pytest.mark.parametrize("cut", [True, False])
+def test_a_new_version_restarts_the_session(ready, cut):
+    assert agent._restart_for_update(cut)
+    assert agent._RESTART["requested"] and agent._RESTART["by"] == "update" and agent._RESTART["cut"] is cut
+
+
+@pytest.mark.parametrize("why", ["off", "updates off", "waits for the user", "nothing new", "background", "typing", "loop"])
+def test_what_holds_the_restart_back(ready, why):
+    prefs = agent._config["preferences"]
+    if why == "off":
+        prefs["auto_update_restart"] = False
+    elif why == "updates off":
+        prefs["auto_update"] = False
+    elif why in ("waits for the user", "nothing new"):
+        ready.setattr(U, "_notice", U.WAITING if "user" in why else "")
+    elif why == "background":
+        ready.setattr(agent, "_live_background_work", lambda: [("s1", "make")])
+    elif why == "typing":
+        ready.setattr(agent, "_UNSENT", {"text": lambda: "half a li"})
+    else:
+        agent._RESTART["recent"] = [time.time()] * 3
+    assert not agent._restart_for_update(True) and not agent._RESTART["requested"]
+
+
+def test_a_run_restarts_between_two_turns(ready, agent_loop_mocks):
+    call = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "t", "type": "function",
+                                                   "function": {"name": "exec_command", "arguments": '{"command": "ls"}'}}]}}]}
+    agent_loop_mocks.stub_tool("exec_command", "listed")
+    agent_loop_mocks.script([call])
+    h = [{"role": "user", "content": "go"}]
+    assert agent.run_agent_single(h, {"text": "", "up_to": 0}, [], __import__("logging").getLogger("t")) == "restart"
+    assert h[-1]["content"].startswith("listed") and agent._RESTART["cut"]
+
+
+def test_the_resumed_model_is_told_it_was_an_update():
+    import system_prompt
+    assert "an automatic update" in system_prompt.restart_line({"by": "update", "cut": True})

@@ -40,7 +40,8 @@ def restart_line(rs):
     """The sentence a resumed session sees once after a restart in place."""
     return ("The agent process restarted (by %s%s) and this session resumed from its "
             "checkpoint: same history, tools, skills and monitors.%s" % (
-                "the restart tool" if rs.get("by") == "tool" else "/restart at the keyboard",
+                {"tool": "the restart tool", "update": "an automatic update"}.get(
+                    rs.get("by"), "/restart at the keyboard"),
                 f": {rs.get('reason')}" if rs.get("reason") else "",
                 " It cut off the turn that was running: go on with that work from where it stopped."
                 if rs.get("cut") else ""))

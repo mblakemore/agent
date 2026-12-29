@@ -30,13 +30,13 @@ def too_often(now=None):
 
 
 def request(by="command", reason=""):
-    """Ask for the restart; (ok, message). The tool path is refused when restarts are
-    coming too fast; the keyboard is never refused."""
+    """Ask for the restart; (ok, message). The tool and an automatic update are refused
+    when restarts are coming too fast; the keyboard is never refused."""
     by = str(by or "command")
     reason = " ".join(str(reason or "").split())[:200]
     if STATE["requested"]:
         return True, "a restart is already requested; it happens when this turn ends"
-    if by == "tool" and too_often():
+    if by != "command" and too_often():
         return False, (f"restarted {LIMIT} times in the last {WINDOW_S // 60} minutes; "
                        "not again until that calms down (the operator can /restart at the keyboard)")
     STATE.update(requested=True, by=by, reason=reason, at=time.time())

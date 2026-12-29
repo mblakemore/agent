@@ -130,7 +130,7 @@ _SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/context", "show current context usage"),
     ("/model",   "pick a different model"),
     ("/system",  "show, set or clear your own system prompt"),
-    ("/autoupdates", "turn automatic updates of agent.py on or off"),
+    ("/autoupdates", "automatic updates: on|off, every 6h, restart on|off"),
     ("/verbose", "toggle compact/full tool output"),
     ("/tools",   "show buffered tool calls — /tools N or /tools all"),
 ]
@@ -714,6 +714,14 @@ if _AVAILABLE:
                 loop.call_soon_threadsafe(_do)
             except Exception:
                 pass
+
+        def unsent(self) -> str:
+            """What is typed on the input line and not sent yet."""
+            try:
+                app = self._session.app
+                return app.current_buffer.text if app.is_running else ""
+            except Exception:  # noqa: BLE001
+                return ""
 
         def exit_app(self) -> None:
             """Stop a running prompt app from another thread (idempotent).

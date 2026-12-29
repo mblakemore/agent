@@ -69,14 +69,21 @@ with `-a` or `-r` and piped runs never update. Your changes to the source are ke
 | A file git doesn't track where the update brings one | No update until you rename yours. |
 | Commits of your own on the branch | No update once the remote has new commits too; it tells you to combine them by hand. |
 
-While a session runs, it checks again in the background, every 6 hours
-([`preferences.auto_update_hours`](config-reference.md#preferences)). A new version is pulled in
+While a session runs, it checks again in the background, every 6 hours unless you set another
+interval (`/autoupdates every 30m`, the setup wizard, or
+[`preferences.auto_update_hours`](config-reference.md#preferences)). A new version is pulled in
 without interrupting anything, and the bottom toolbar shows **Updates applied, use /restart**: the
 session keeps running the old version until then. If the update needs you first, because it
 changes files you changed or needs other Python packages, nothing is touched and the toolbar shows
 **Update available, use /restart**. Several agents can run from one checkout: whichever pulls, the
 others notice within 10 minutes that the code on disk is newer than theirs and show it too. A pull
 that changes only docs or tests shows nothing.
+
+To have a new version take over by itself, say yes to the wizard's question or type
+`/autoupdates restart on`. The agent then restarts between two turns and goes on with its work, or
+restarts at an idle prompt, with the same session either way. It holds off while a background command is running (a
+restart would stop it) or while you have something typed. An update that needs you first still
+waits for your `/restart`. Without the terminal UI, an idle prompt restarts after your next line.
 
 After a restart the model asked for, nobody may be there to answer, so a question means no update.
 

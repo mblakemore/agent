@@ -941,6 +941,26 @@ def _consent_asker(input_fn, print_fn):
     return ask
 
 
+def _update_questions(prefs, input_fn, print_fn):
+    """How often to look for a new version, and whether it takes over by itself. Returns the
+    preferences that change."""
+    print_fn(_section("AUTOMATIC UPDATES"))
+    was_h, was_r = auto_update.hours_of(prefs), prefs.get("auto_update_restart") is True
+    default = auto_update.interval_text(was_h, short=True) if was_h > 0 else "0"
+    for _ in range(3):
+        said = _ask("   check for updates every (30m, 6h, 1d; 0 = only at startup)", default, input_fn)
+        hours = was_h if said == default else auto_update.parse_interval(said)
+        if hours is not None:
+            break
+        print_fn(f"    not an interval: {said}")
+    else:
+        hours = was_h
+    restart = _ask("   restart by itself when a new version is in? The session and its work go on (y/n)",
+                   "y" if was_r else "n", input_fn).lower().startswith("y")
+    return {k: v for k, v, was in (("auto_update_hours", hours, was_h), ("auto_update_restart", restart, was_r))
+            if v != was}
+
+
 def _gateway_questions(kind, role, current, input_fn, print_fn):
     """The questions for a gateway kind (bedrock / aicommons / foundry). Returns
     the section dict. Shared by the per-role screens and the welcome flow."""
@@ -1622,6 +1642,11 @@ def run_welcome(config_path, effective_cfg=None, input_fn=None, print_fn=None,
 
     if "update" in keys and ("update" in picked) != update_on:
         updates.setdefault("preferences", {})["auto_update"] = "update" in picked
+    if "update" in picked:
+        updates.setdefault("preferences", {}).update(
+            _update_questions(effective_cfg.get("preferences") or {}, ui.input_fn, print_fn))
+        if not updates["preferences"]:
+            del updates["preferences"]
 
     _replace_switched_roles(config_path, current_cfg, updates)
     path = write_config(config_path, updates)

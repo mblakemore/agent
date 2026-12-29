@@ -1482,6 +1482,27 @@ def _stopped_work_note(work):
 _ckpt.CARRY.update(calibration=_carry_calibration, pinned=lambda: _pinned_instructions)
 
 
+_UNSENT = {"text": None}      # callable: what is on the input line and not sent yet
+
+
+def _restart_for_update(cut):
+    """A new version was pulled while this session runs and `preferences.auto_update_restart` is
+    on: ask for the restart, unless it would lose something (a background command, half a typed
+    line). ``cut``: between two turns of a run, which the new process goes on with."""
+    updater = sys.modules.get("auto_update")
+    try:
+        if (updater is None or _RESTART["requested"]
+                or not updater.restart_wanted(_config.get("preferences") or {})
+                or _live_background_work() or (_UNSENT["text"] and _UNSENT["text"]().strip())):
+            return False
+    except Exception:  # noqa: BLE001 - never the run's problem
+        return False
+    if not _request_restart(by="update", reason="new version")[0]:
+        return False
+    _RESTART["cut"] = cut
+    return True
+
+
 def _restart_gate():
     """The restart tool exists only with `preferences.restart_tool` true."""
     try:
@@ -4069,6 +4090,7 @@ class _Session:
                     status_text=_act.describe,
                     ask_status=self._ask_status,
                 )
+                _UNSENT["text"] = getattr(self.tui_session, "unsent", None)
                 _cb = _tuimod.TuiCallbacks(self.tui_session, verbose=getattr(_cb, "verbose", False))
                 # Idle-wake (app.exit from a monitor thread) is only for the default
                 # blocking loop. Concurrent mode consumes monitor pings from the
@@ -4322,8 +4344,12 @@ class _Session:
                 _MAX_BAD_ITEMS = 10
                 self._run_resumed()
                 while not _RESTART["requested"]:
+                    if _restart_for_update(cut=False):
+                        break
                     try:
-                        self._item = monitor_bus.get_blocking()
+                        # With auto_update_restart on, an idle prompt looks up now and then.
+                        _look = (_config.get("preferences") or {}).get("auto_update_restart") is True
+                        self._item = monitor_bus.get_blocking(timeout=10) if _look else monitor_bus.get_blocking()
                     except KeyboardInterrupt:
                         break
                     if self._item is None:
@@ -4404,6 +4430,8 @@ class _Session:
         if not self._skip_blocking:
             self._run_resumed()
         while not self._skip_blocking and not _RESTART["requested"]:
+            if _restart_for_update(cut=False):
+                break
             # Monitor idle-wake pre-check (TUI only): if a monitor queued output
             # while we were between prompts, inject and run it before blocking on
             # input — closes the race where output lands just before prompt() starts.
@@ -4512,11 +4540,14 @@ class _Session:
             if self._async_summarizer:
                 self._async_summarizer.harvest(self.summary_state)
             _answer_cut_calls(self.conversation_history)
+            _held = monitor_bus.take_held_digests()     # what the gate kept for the next wake
+            if _held:
+                _add_user_turn(self.conversation_history, "\n\n".join(_held))
             _work = _live_background_work()
             if _work:
                 _add_user_turn(self.conversation_history, _stopped_work_note(_work))
             if monitor_bus.has_pending():       # typed or reported just before: it comes along
-                if _drain_monitor_injections(self.conversation_history) and _RESTART["by"] == "command":
+                if _drain_monitor_injections(self.conversation_history) and _RESTART["by"] != "tool":
                     _RESTART["cut"] = True      # and is answered
             _RESTART["monitors"] = monitor_bus.specs()
             if _save_checkpoint(self.conversation_history, self.summary_state, _CKPT_TURN["turn"],
@@ -8856,7 +8887,7 @@ class _Run:
         if self._async_summarizer:
             self._async_summarizer.harvest(self.summary_state)
         _save_checkpoint(self.conversation_history, self.summary_state, self.turn, self.initial_files)
-        if _RESTART["requested"]:
+        if _RESTART["requested"] or _restart_for_update(cut=True):
             # The restart tool answered this turn; its result is in the history and the
             # checkpoint. The session loop ends on the flag and main() re-executes.
             self.log.info("restart requested by %s (%s): ending the turn for the re-exec",
@@ -9239,13 +9270,13 @@ def main():
     tui_enabled = not args.no_tui and not args.auto and args.repeat is None
 
     # Before the session exists: an update replaces this process. Only with a person's
-    # terminal; after the restart tool nobody may be there to answer, so it does not ask.
+    # terminal; after the restart tool or an automatic update nobody may be there to answer.
     _restarted_by = os.environ.pop("AGENTPY_RESTART_BY", "")
     if not args.auto and args.repeat is None and sys.stdin.isatty() and sys.stdout.isatty():
         import auto_update
         _prefs = _config.get("preferences") or {}
         auto_update.at_startup(_prefs.get("auto_update") is True,
-                               ask=_restarted_by != "tool", say=_say_before_session)
+                               ask=_restarted_by not in ("tool", "update"), say=_say_before_session)
         auto_update.began()
         if _prefs.get("auto_update") is True:
             auto_update.watch(auto_update.hours_of(_prefs))
