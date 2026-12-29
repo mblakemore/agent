@@ -23,6 +23,8 @@ import sys
 from collections import deque
 from typing import Any, Optional
 
+import activity
+import paint
 import theme
 import transcript
 
@@ -189,11 +191,23 @@ class TerminalCallbacks(NullCallbacks):
         # incremented by each on_boot_progress emit. on_session_start
         # erases all of them via cursor_up_clear before drawing the banner.
         self._boot_lines_printed = 0
+        # An exec_command line waiting for its OK (on_tool_result); whatever prints first
+        # sends it out without one.
+        self._held_call = None
 
     # -- helpers --------------------------------------------------------
 
     def _print(self, text: str = "", end: str = "\n") -> None:
+        self._release_call()
         print(text, end=end, flush=True)
+
+    def _release_call(self, outcome: str = "") -> bool:
+        """Print the held exec_command line, with ``outcome`` at its end. False: none held."""
+        line, self._held_call = self._held_call, None
+        if line is None:
+            return False
+        self._print(f"{theme.CLEAR_LINE}{self._fit_line(line + ('  ' + outcome if outcome else ''))}")
+        return True
 
     def _note(self, text: str) -> None:
         self._print(theme.dim(f"  {text}"))
@@ -211,6 +225,13 @@ class TerminalCallbacks(NullCallbacks):
         fitted = theme.truncate_middle(line, cols - 1)
         transcript.note_fit(fitted, line)     # a resize reprint re-fits it
         return fitted
+
+    def _call_line(self, name: str, args: dict, budget: int) -> str:
+        parts = None
+        if isinstance(args, dict):
+            parts = [(k, r if len(r) <= budget else r[:budget] + "…") for k, r in
+                     ((k, repr(v)) for k, v in args.items())]
+        return paint.call(name, parts, self._compact_args(args, budget))
 
     def _compact_args(self, args: dict, max_val: int = 50) -> str:
         if not isinstance(args, dict):
@@ -331,7 +352,7 @@ class TerminalCallbacks(NullCallbacks):
     # -- user input -----------------------------------------------------
 
     def on_user_message(self, text: str) -> None:
-        self._print(f"You: {text}")
+        self._print(theme.c(theme.GOOD, "You:") + f" {text}")
 
     def on_file_attached(self, header: str) -> None:
         self._note(header)
@@ -344,6 +365,7 @@ class TerminalCallbacks(NullCallbacks):
     # -- assistant output -----------------------------------------------
 
     def on_stream_chunk(self, text: str) -> None:
+        self._release_call()
         self._last_was_stream = True
         print(text, end="", flush=True)
 
@@ -355,7 +377,8 @@ class TerminalCallbacks(NullCallbacks):
             self._last_was_stream = False
             return
         if text:
-            self._print(text)
+            md = paint.Markdown()
+            self._print("\n".join(md.line(row) for row in text.split("\n")))
 
     def on_thinking(self, text: str) -> None:
         # For the person watching: a pipe or a log gets it only with --verbose (a sub-agent's
@@ -376,12 +399,13 @@ class TerminalCallbacks(NullCallbacks):
                 more = len(flat) - len(" ".join(lines))
                 lines.append(f"… ({more:,} more characters — /verbose for full)")
         for i, line in enumerate(lines):
-            self._print(f"{theme.CLEAR_LINE if i == 0 else ''}{theme.dim(('  ✻ ' if i == 0 else '    ') + line)}")
+            mark = "  " + theme.c(paint.LILAC, "✻") + " " if i == 0 else "    "
+            self._print(f"{theme.CLEAR_LINE if i == 0 else ''}{mark}{theme.dim(line)}")
 
     # -- tool loop ------------------------------------------------------
 
     def on_tool_batch_start(self, count: int) -> None:
-        self._print(theme.dim(f"\nExecuting {_nplural(count, 'tool call', 'tool calls')}..."))
+        self._print("\n" + theme.c(paint.SLATE, f"Executing {_nplural(count, 'tool call', 'tool calls')}..."))
 
     def on_tool_start(self, name: str, args: dict) -> None:
         # A terminal wants a scannable line; a capture file wants the whole call. `_fit_line`
@@ -392,7 +416,14 @@ class TerminalCallbacks(NullCallbacks):
         # answer "what did this run actually do?" afterwards. Truncation here is not gated on
         # --verbose either, so there was no way to ask for the full call.
         budget = _PIPED_ARG_BUDGET if theme._no_color() else _TTY_ARG_BUDGET
-        line = f"  → {name}({self._compact_args(args, budget)})"
+        if name == "exec_command" and not theme._no_color():
+            # The command is what the line is for: it gets the width, less room for the ends.
+            budget = max(budget, shutil.get_terminal_size((80, 24)).columns - 36)
+        line = self._call_line(name, args, budget)
+        if name == "exec_command" and not self.verbose and not theme._no_color():
+            self._release_call()
+            self._held_call = line      # the result follows at once and ends the line
+            return
         self._print(f"{theme.CLEAR_LINE}{self._fit_line(line)}")
 
     def on_tool_result(self, name: str, args: dict, result: str, is_error: bool) -> None:
@@ -410,19 +441,30 @@ class TerminalCallbacks(NullCallbacks):
         # and the assistant sees the full output via history. `/verbose` shows
         # everything.
         if not self.verbose and name == "exec_command" and not is_error:
-            self._print(f"    {theme.c(theme.GOOD, 'OK')}")
+            if theme._no_color():
+                self._print("    OK")
+                return
+            ran = activity.STATE["last_tool_s"] if (activity.STATE["last_tool"] or ("",))[0] == name else None
+            end = paint.outcome(result, ran)
+            if not self._release_call(end):
+                self._print(f"    {end}")
             return
 
         if self.verbose or len(result) <= self.compact_limit:
-            display = result
+            display = result if is_error else paint.result(name, args, result)
         else:
             head = result[: self.compact_limit]
+            if not is_error:
+                head = paint.result(name, args, head)
             display = head + theme.dim(
                 f"\n    … [truncated {len(result) - self.compact_limit} chars — /verbose for full]"
             )
 
         color = theme.ERR if is_error else None
-        text = f"    Result: {theme.c(color, display) if color else display}"
+        label = "Result:" if color else theme.c(paint.SLATE, "Result:")
+        text = f"    {label} {theme.c(color, display) if color else display}"
+        if name == "edit_file" and not is_error:
+            text += "".join("\n      " + row for row in paint.diff(args))
         if not self.verbose:
             # Compact mode: fit each physical line to the terminal width so a
             # single long line (minified JSON, one-line command output) can't

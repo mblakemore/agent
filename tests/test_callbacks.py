@@ -86,6 +86,7 @@ class TestTerminalCallbacks(unittest.TestCase):
 
         with mock.patch.object(callbacks.theme, "_no_color", return_value=False):
             cb.on_tool_start("exec_command", {"command": cmd})
+            cb._release_call()          # it waits for its OK
         self.assertIn("…", seen[-1])
 
     def test_render_tools_empty(self):

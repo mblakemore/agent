@@ -20,6 +20,7 @@ STATE = {
     "last_text": "",          # the last assistant text
     "last_text_at": None,
     "last_tool": None,        # (name, result chars, finished at)
+    "last_tool_s": None,      # how long it ran
     "calls": 0,               # tool calls this session
 }
 ARGS_MAX_CHARS = 20000        # the full arguments, within reason
@@ -49,7 +50,9 @@ def tool_started(name, args):
 
 
 def tool_finished(name, result_chars):
-    _set(phase="between", since=time.monotonic(), tool=None, tool_args=None,
+    now, was = time.monotonic(), snapshot()
+    ran = now - was["since"] if was["phase"] == "tool" and was["since"] is not None else None
+    _set(phase="between", since=now, tool=None, tool_args=None, last_tool_s=ran,
          last_tool=(name, int(result_chars), time.monotonic()))
 
 
@@ -65,7 +68,7 @@ def snapshot():
 def reset():
     with _LOCK:
         STATE.update(turn=0, phase="idle", since=None, model=None, tool=None, tool_args=None,
-                     last_text="", last_text_at=None, last_tool=None, calls=0)
+                     last_text="", last_text_at=None, last_tool=None, last_tool_s=None, calls=0)
 
 
 def _ago(t, now):

@@ -40,10 +40,13 @@ def test_wrapping_loses_no_word_and_ends():
 
 def test_scrolling_stays_in_range_and_a_step_starts_at_the_top():
     v = V.View([("\n".join(map(str, range(50))), False), ("x", True)])
-    assert v.lines(20, 10) == ["x"] and "said while working" in v.title()
+
+    def lines(*a):
+        return ["".join(ch for _style, ch in row) for row in v.lines(*a)]
+    assert lines(20, 10) == ["x"] and "said while working" in v.title()
     v.step(-1)
     v.top = 10 ** 9
-    assert v.lines(20, 10)[-1] == "49" and "50/50" in v.hint() and "1 of 2" in v.title()
+    assert lines(20, 10)[-1] == "49" and "50/50" in v.hint() and "1 of 2" in v.title()
     v.step(-1)
     assert v.top == 40                      # already the first one: nothing moves
     v.step(1)

@@ -6,6 +6,7 @@ closing brings back the scrollback and a half-typed line as they were.
 """
 import re
 
+import paint
 import theme
 
 _THINK = re.compile(r"<think>.*?</think>\s*", re.S)
@@ -36,33 +37,45 @@ def clean(text):
 def wrap(text, width):
     """Lines of at most ``width`` columns, broken at spaces where there are any; a wrapped
     line keeps its indentation."""
+    return [indent + line[a:b] for line in text.split("\n") for indent, a, b in _spans(line, width)]
+
+
+def styled(text, width):
+    """The same lines as prompt_toolkit fragments, with the markdown and code in colour."""
+    from prompt_toolkit.formatted_text import ANSI, to_formatted_text
+    md, out = paint.Markdown(), []
+    for line in text.split("\n"):
+        chars = [(f[0], ch) for f in to_formatted_text(ANSI(md.line(line))) for ch in f[1]]
+        for indent, a, b in _spans("".join(ch for _style, ch in chars), width):
+            out.append([("", indent)] + chars[a:b])
+    return out
+
+
+def _spans(line, width):
+    """[(indent, start, end)]: where ``line`` is cut, and what goes before each piece."""
     from prompt_toolkit.utils import get_cwidth
     width = max(4, width)
-    out = []
-    for line in text.split("\n"):
-        line = line.rstrip()
-        indent = line[:len(line) - len(line.lstrip())][:width // 2]
-        while True:
-            used, cut, space = 0, 0, 0
-            for ch in line:
-                used += max(0, get_cwidth(ch))
-                if used > width:
-                    break
-                cut += 1
-                if ch == " " and line[:cut].strip():
-                    space = cut
-            if cut >= len(line):
-                out.append(line)
+    line = line.rstrip()
+    indent = line[:len(line) - len(line.lstrip())][:width // 2]
+    out, start, lead = [], 0, ""
+    while True:
+        used, at, space = len(lead), start, None
+        while at < len(line):
+            used += max(0, get_cwidth(line[at]))
+            if used > width:
                 break
-            if line[cut] == " ":            # the word ends exactly at the edge
-                space = cut
-            at = space or max(1, cut)
-            out.append(line[:at].rstrip())
-            rest = line[at:].lstrip(" ")
-            line = indent + rest
-            if not rest:
-                break
-    return out
+            at += 1
+            if line[at - 1] == " " and line[start:at].strip():
+                space = at
+        if at >= len(line):
+            return out + [(lead, start, at)]
+        if line[at] == " ":                 # the word ends exactly at the edge
+            space = at
+        at = space if space is not None else max(start + 1, at)
+        out.append((lead, start, start + len(line[start:at].rstrip())))
+        while at < len(line) and line[at] == " ":
+            at += 1
+        start, lead = at, indent
 
 
 class View:
@@ -72,6 +85,7 @@ class View:
         self.msgs = msgs
         self.at = len(msgs) - 1
         self.top = 0
+        self._rows = (None, [])     # the message wrapped and coloured, for one width
 
     def step(self, by):
         """An earlier (-1) or later (+1) message, from its start."""
@@ -80,8 +94,11 @@ class View:
             self.at, self.top = at, 0
 
     def lines(self, width, height):
-        """The lines in view; the scroll position is put back in range first."""
-        rows = wrap(self.msgs[self.at][0], width)
+        """The lines in view, as fragments; the scroll position is put back in range first."""
+        key = (self.at, width)
+        if self._rows[0] != key:
+            self._rows = (key, styled(self.msgs[self.at][0], width))
+        rows = self._rows[1]
         self.total, self.height = len(rows), height
         self.top = min(max(0, self.top), max(0, len(rows) - height))
         return rows[self.top:self.top + height]
@@ -111,7 +128,7 @@ def application(msgs, *, input=None, output=None, style=None):  # noqa: A002 - p
         return max(4, s.columns - 4), max(1, s.rows - 3)      # the frame, a margin, the hint line
 
     def body():
-        return "\n".join(" " + line for line in view.lines(*size()))
+        return [f for line in view.lines(*size()) for f in [("", " "), *line, ("", "\n")]][:-1]
 
     kb = KeyBindings()
 

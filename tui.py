@@ -38,6 +38,7 @@ from typing import Callable
 import cancel
 import spinner as _spinner
 import auto_update
+import paint
 import telemetry
 import theme as _theme
 from callbacks import TerminalCallbacks
@@ -914,6 +915,7 @@ if _AVAILABLE:
             # with the redrawn prompt and is erased by the next flush — so
             # on_stream_chunk buffers here and emits complete lines only.
             self._stream_buf = ""
+            self._md = paint.Markdown()
 
         # -- live-input streaming (defect #2) --------------------------
 
@@ -940,17 +942,18 @@ if _AVAILABLE:
             # stream and emit whole lines; the final partial line is
             # committed by _flush_stream_buf at the next non-stream output
             # or at end of turn (on_assistant_text).
+            self._release_call()
             self._last_was_stream = True
             self._stream_buf += text
             if "\n" in self._stream_buf:
                 complete, self._stream_buf = self._stream_buf.rsplit("\n", 1)
-                print(complete + "\n", end="", flush=True)
+                print("\n".join(self._md.line(row) for row in complete.split("\n")) + "\n", end="", flush=True)
 
         def _flush_stream_buf(self) -> None:
             """Commit any pending partial stream line to scrollback."""
             if self._stream_buf:
                 buf, self._stream_buf = self._stream_buf, ""
-                print(buf, flush=True)
+                print(self._md.line(buf), flush=True)
 
         @property
         def stream_partial(self) -> str:
@@ -973,6 +976,7 @@ if _AVAILABLE:
             # End of turn: the base class skips re-printing streamed text
             # without touching _print, so flush the tail explicitly here.
             self._flush_stream_buf()
+            self._md.reset()            # a code block left open ends with its reply
             super().on_assistant_text(text)
 
         def _print(self, text: str = "", end: str = "\n") -> None:
@@ -981,6 +985,7 @@ if _AVAILABLE:
             # response line lands before the notice/tool header that
             # interrupted it).
             self._flush_stream_buf()
+            self._release_call()
             if _prompt_is_active():
                 from prompt_toolkit.patch_stdout import patch_stdout
                 with patch_stdout(raw=True):
