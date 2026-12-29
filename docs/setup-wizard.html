@@ -32,7 +32,7 @@
   <main id="main">
     <p class="eyebrow">Setup wizard — /setup</p>
 <h1>Setup wizard — <code>/setup</code></h1>
-<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/setup-wizard.md"><code>docs/setup-wizard.md</code></a> · last changed 2026-12-27 (c6a896a)</p>
+<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/setup-wizard.md"><code>docs/setup-wizard.md</code></a> · last changed 2026-12-29 (c9161fe)</p>
 <p>The wizard connects the agent to a model and writes <code>.agent/config.json</code> for you. Getting a model server running in the first place is <a href="setup.html">Setup</a>; the shapes the wizard writes are on <a href="configurations.html">Configurations</a>.</p>
 <h2 id="when-it-runs">When it runs</h2>
 <p>Running <code>agent.py</code> interactively in a folder with no config (no <code>.agent/config.json</code>, no legacy <code>config.json</code>) launches the wizard before the first prompt. That happens only in a real terminal: <code>-a</code>, piped and scripted runs never block on it. The same wizard is available any time as <code>/setup</code>, or at startup with <code>--setup</code>.</p>
@@ -65,7 +65,7 @@ Anything else? (all optional)
 <li><strong>Measure the context window</strong> is offered only when the server doesn't report it. It sends test prompts of up to about 3.9M tokens in total, so it warns first and defaults to skipping; you can type a known size instead. Skipping keeps the default, and the agent recovers from overflow at run time anyway.</li>
 <li><strong>Let the model think before it answers</strong> sets <code>generation.enable_thinking</code>. Ticked unless your config turns it off; untick it for faster turns. Offered for an OpenAI-compatible server only, where the setting applies.</li>
 <li><strong>Claim guard</strong>: the end-of-response check that blocks a "verified/committed" claim with no matching tool call. Off by default (story prose can false-positive as a claim); turn it on for coding projects.</li>
-<li><strong>Update agent.py automatically at startup</strong> sets <code>preferences.auto_update</code>: each start at a terminal pulls new commits and restarts on them, and asks before it touches a file you changed (<a href="install.html#automatic-updates">Install</a>). Off until you tick it; offered when agent.py runs from a git checkout.</li>
+<li><strong>Update agent.py automatically at startup</strong> sets <code>preferences.auto_update</code>: each start at a terminal pulls new commits and restarts on them, and asks before it touches a file you changed (<a href="install.html#automatic-updates">Install</a>). Off until you tick it. Ticked, it asks how often a running session should check, and whether a new version may restart the session by itself. Offered when agent.py runs from a git checkout.</li>
 <li><strong>Separate summary model</strong>, <strong>advisor</strong>, and <strong>set up this folder as an agent</strong> (see <a href="agent-scaffold.html">Agent scaffold</a>) each run their own short screen.</li>
 </ul>
 <h2 id="calibration">Calibration</h2>

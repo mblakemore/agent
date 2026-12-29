@@ -32,7 +32,7 @@
   <main id="main">
     <p class="eyebrow">CLI and usage</p>
 <h1>CLI and usage</h1>
-<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/cli.md"><code>docs/cli.md</code></a> · last changed 2026-12-29 (843a3f7)</p>
+<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/cli.md"><code>docs/cli.md</code></a> · last changed 2026-12-29 (c9161fe)</p>
 <p>Command-line arguments, the interactive TUI, slash commands and environment variables. The behaviours a supervisor relies on when it runs the agent unattended (deadline, result contract, exit codes, jobs) have their own page: <a href="headless.html">Headless runs</a>. So does the <a href="claude-code-gateway.html">Claude Code gateway</a>.</p>
 <pre tabindex="0"><code>python agent.py [OPTIONS] [PROMPT...]
 </code></pre>
@@ -201,8 +201,8 @@
 <td>The <a href="config-reference.html#skills">skills</a>: <code>list</code> (the default) shows every skill, its tokens, whether the catalog names it and whether it is loaded; <code>NAME</code> loads one as part of the next user turn; <code>reload</code> rediscovers the skill files (the catalog line in the system prompt changes with it, one prefix miss on a caching backend). The model loads one itself with <code>tool_search skill:NAME</code>.</td>
 </tr>
 <tr>
-<td><code>/autoupdates [on\|off]</code></td>
-<td>Turn <a href="install.html#automatic-updates">automatic updates</a> of agent.py on or off, for this session and in <code>.agent/config.json</code>. Without an argument it switches to the other state. Turning them on starts the background checks at once.</td>
+<td><code>/autoupdates [on\|off]</code>, <code>/autoupdates every 30m</code>, <code>/autoupdates restart on\|off</code></td>
+<td>Turn <a href="install.html#automatic-updates">automatic updates</a> of agent.py on or off, for this session and in <code>.agent/config.json</code>. Without an argument it switches to the other state. Turning them on starts the background checks at once. <code>every</code> sets how often a running session checks (<code>30m</code>, <code>6h</code>, <code>1d</code>, or <code>0</code> for only at startup); <code>restart on</code> lets a new version take over by itself, with the session going on.</td>
 </tr>
 <tr>
 <td><code>/restart [reason]</code></td>
