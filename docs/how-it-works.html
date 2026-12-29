@@ -32,7 +32,7 @@
   <main id="main">
     <p class="eyebrow">How it works</p>
 <h1>How it works</h1>
-<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/how-it-works.md"><code>docs/how-it-works.md</code></a> · last changed 2026-12-29 (9d318f8)</p>
+<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/how-it-works.md"><code>docs/how-it-works.md</code></a> · last changed 2026-12-29 (f22bae2)</p>
 <h2 id="the-turn-loop">The turn loop</h2>
 <p>Each cycle is a turn loop:</p>
 <ol>
@@ -142,6 +142,7 @@ gate.py               # The cheap judge in front of a gated source, and its dige
 token_utils.py        # Token counting (tokenizer or char estimate)
 tool_recovery.py      # Auto-recovery from recoverable tool errors
 telemetry.py          # Opt-in OTLP telemetry
+circling.py           # the same files read again after each summary, nothing written: says so
 step_trace.py         # /telemetry steps on: every step on the receiver, and a reader for it
 alias_setup.py        # The `agent` shell alias
 tools/

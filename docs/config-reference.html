@@ -32,7 +32,7 @@
   <main id="main">
     <p class="eyebrow">Config reference</p>
 <h1>Config reference</h1>
-<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/config-reference.md"><code>docs/config-reference.md</code></a> · last changed 2026-12-29 (9d318f8)</p>
+<p class="srcline">Source: <a href="https://github.com/mblakemore/agent/blob/main/docs/config-reference.md"><code>docs/config-reference.md</code></a> · last changed 2026-12-29 (f22bae2)</p>
 <p>Every key the agent reads from its config file, with its default. All sections are optional; omitted keys use the defaults below. <strong>You rarely need to write this by hand</strong>: the <a href="setup-wizard.html"><code>/setup</code> wizard</a> writes and calibrates it for you from live probes of your endpoints. For whole setups rather than single keys, see <a href="configurations.html">Configurations</a>; for what a headless run's keys do together, see <a href="headless.html">Headless runs</a>.</p>
 <p>The agent looks for <code>.agent/config.json</code> first, then falls back to <code>config.json</code> in the working directory (wherever you run <code>agent.py</code> from). Putting it under <code>.agent/</code> keeps your local, key-bearing config alongside the other runtime files. When you run inside a git repo, the agent best-effort adds <code>.agent/</code> and <code>config.json</code> to <code>.gitignore</code> so your config (which may hold API keys) and runtime state never get committed. Outside a repo it leaves the directory untouched.</p>
 <p>Sections, in the order a config file usually grows: <a href="#backends"><code>backends</code></a> · <a href="#generation"><code>generation</code></a> · <a href="#think"><code>think</code></a> · <a href="#context"><code>context</code></a> · <a href="#cycle"><code>cycle</code></a> · <a href="#limits"><code>limits</code></a> · <a href="#retry"><code>retry</code></a> · <a href="#advisor"><code>advisor</code></a> · <a href="#subagent"><code>subagent</code></a> · <a href="#bedrock"><code>bedrock</code></a> · <a href="#preferences"><code>preferences</code></a> · <a href="#tools"><code>tools</code></a> · <a href="#skills"><code>skills</code></a> · <a href="#recall"><code>recall</code></a> · <a href="#command_guards"><code>command_guards</code></a> · <a href="#allow_catastrophic_commands"><code>allow_catastrophic_commands</code></a> · <a href="#interactive"><code>interactive</code></a> · <a href="#log_dir-and-log_prefix"><code>log_dir</code>, <code>log_prefix</code></a> · <a href="#env"><code>env</code></a> · <a href="#bootstrap"><code>bootstrap</code></a> · <a href="#llamacpp"><code>llamacpp</code></a> · <a href="#the-monitors-file">the monitors file</a> · <a href="#full-example">full example</a>. Environment variables are on the <a href="cli.html#environment-variables">CLI page</a>.</p>
@@ -255,6 +255,16 @@
 <td>Maximum characters of the running summary (the "Progress summary" the model sees once older messages have left the window). The summary model is asked for 80% of it; a longer one loses its oldest finished work until it fits. On llama.cpp the reply limit of the summary request follows it.</td>
 </tr>
 <tr>
+<td><code>summary_facts_chars</code></td>
+<td><code>3000</code></td>
+<td>More room on top of <code>summary_max_chars</code>, for the summary's FACTS: the definitions, formats, values and paths the next steps need, copied as they were read. Without them an agent reads its sources again after every summary. <code>0</code>: none.</td>
+</tr>
+<tr>
+<td><code>summary_input_chars</code></td>
+<td><code>"auto"</code></td>
+<td>Characters of tool results one summary request may carry; short results go whole, long ones share the rest (at least 500 characters each, at most 8,000). <code>"auto"</code>: about 30% of the context when the summary model is the main llama.cpp server, up to 40,000 characters; the 500-character minimum when it is a separate llama.cpp server.</td>
+</tr>
+<tr>
 <td><code>keep_task</code></td>
 <td><code>"auto"</code></td>
 <td>Keep the session's first message (the prompt as typed; files it attached with <code>@</code> already lead the window) verbatim in the lead of a trimmed window, next to the identity files and the summary, so the task survives summarization. <code>"auto"</code>: on in <code>-a</code> runs, where the first prompt is the task; off interactively. <code>true</code> / <code>false</code> force it. Kept across <code>-c</code>. Capped at 8,000 characters.</td>
@@ -413,6 +423,11 @@
 <td><code>tool_loop_threshold</code></td>
 <td><code>3</code></td>
 <td>The same tool call (or batch of calls) this many times in a row is not run again, and the model is told to try something else; the same result this many times among the latest results (6, or twice the threshold if that is more) draws a similar note. Raise it for work that repeats a call on purpose; <code>0</code> turns both checks off. Checking on a background job that is still running, by <code>session_id</code>, by reading its log, or with <code>wait</code> or <code>sleep</code>, is never counted.</td>
+</tr>
+<tr>
+<td><code>circling_turns</code></td>
+<td><code>12</code></td>
+<td>This many turns without writing anything, while two or more files are read again after a summary, draw a note: write what you know to a notes file and start on the first piece. Said again after as many turns more. Goes by the files the calls name, so another line range or another <code>grep</code> counts too. <code>0</code>: off.</td>
 </tr>
 <tr>
 <td><code>repeat_read_nudge</code></td>
