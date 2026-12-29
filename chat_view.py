@@ -24,9 +24,12 @@ SHORT_CHARS = 280       # a reply longer than this (or of several lines) is a me
 _INTENT = re.compile(
     r"^(?:(?:ok(?:ay)?|now|so|then|next|first|good|great|alright|right|perfect|done|yes)[,.:!—–-]*\s+)*"
     r"(?:let me|let's|let us|i'll|i will|i'm going to|i am going to|i need to|i should|i can now|i want to|"
-    r"i have to|now|next|time to|going to|continue|continuing|moving on|start(?:ing)? (?:with|by))\b", re.I)
+    r"i have to|now|next|time to|going to|continue|continuing|moving on|start(?:ing)? (?:with|by)|"
+    # and the short commands a model gives itself: "Add a test. Run it."
+    r"(?:add|check|create|edit|find|fix|install|inspect|list|look|open|read|rename|remove|replace|rerun|run|search|see|"
+    r"test|try|update|use|verify|write)(?= ))\b(?! (?:just )?(?:think|consider|recall|reason)\b)", re.I)
 _ASIDE = re.compile(r"^(?:the user|user |they (?:want|ask|said)|we (?:are|were) asked|hmm|wait|actually|but |however|"
-                    r"the instructions?|the (?:system|prompt))", re.I)
+                    r"or |and |the instructions?|the (?:system|prompt))", re.I)
 _MECHANICS = re.compile(r"\b(?:tool calls?|call (?:both|them|all)|(?:in|within) (?:one|the same|a single) \w+|in parallel)\b", re.I)
 _LEAD = re.compile(r"^(?:(?:ok(?:ay)?|so|hmm+|alright|well|wait|actually)[,.:!—–-]*\s+)+", re.I)
 

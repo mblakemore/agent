@@ -37,6 +37,11 @@ def test_the_sentence_that_says_what_comes_next(thinking, said):
     ("It fails on tax. Is it rounding? Let me look at calc.py.", "Let me look at calc.py"),  # only the sentence right before
     ("Hmm, the user wants X. Let me look at calc.py.", "Let me look at calc.py"),
     ("Reason " + "because " * 30 + "so. Let me look at calc.py.", "Let me look at calc.py"),
+    # from Qwen4's thinking
+    ("Let me think about typical cases: 0.1+0.2.\n\nCheck whether there's a test directory. Only src/. Add tests/test_calc.py. "
+     "Check pytest availability (.pytest_cache exists).", "Add tests/test_calc.py. Check pytest availability (.pytest_cache exists)"),
+    ("Is it 0.2775? Or 0.27750000001. I need to run the tests to check.", "I need to run the tests to check"),
+    ("The file is small. Let me think about it.", "The file is small"),
     ("I'll fix it with round(). I'll add a test file.", "I'll fix it with round(). I'll add a test file")])
 def test_the_reason_comes_along_when_it_is_short(thinking, said):
     assert C.intent(thinking) == said
