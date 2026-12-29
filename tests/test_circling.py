@@ -110,6 +110,30 @@ def test_what_counts_as_writing(cmd):
 
 
 @pytest.mark.parametrize("cmd", [
+    "ssh -i ~/.ssh/k root@10.0.0.9 'cat > /data/x/app.json <<\"EOF\"\n{}\nEOF'", "cat bin/app | ssh h 'cat > /data/app'",
+    "ssh h 'kill 757; sleep 4; pgrep -f \"app run\" || echo DEAD'", "SSH=\"ssh h\"\n$SSH 'chmod 755 /data/app'",
+    "ssh h \"systemctl restart app\"", "adb push a /sdcard/a", "adb shell 'rm /sdcard/a'", "systemctl --user restart app",
+    "docker compose up -d", "ssh h 'kill $(ps | grep \"app run\" | awk \"{print \\$1}\")'"])
+def test_work_on_another_machine_or_a_service_is_work(cmd):
+    assert C.writes(*run(cmd)) and not C.only_notes(*run(cmd))
+
+
+@pytest.mark.parametrize("cmd", [
+    "ssh h 'cat /data/app.json 2>/dev/null; ls /run'", "ssh h 'ps | grep -E \"app|run > 3\" ; echo ===='", "adb shell 'cat /x.json'",
+    "systemctl status app", "docker ps", "kill -0 77", "grep -rn 'kill(\\|restart' src/a.go", "grep -n 'ssh h > x' notes.go"])
+def test_looking_is_not(cmd):
+    assert not C.writes(*run(cmd))
+
+
+def test_another_machine_and_saved_output_are_never_closed():
+    c = warned(6)
+    assert c.refuse(*WIRE)
+    assert c.refuse(*run("ssh h 'cat /data/wire.go'")) is None
+    assert c.refuse(*run("grep -n x .agent/spill/0047-wire.go")) is None
+    assert C.files(*run("grep x /p/.agent/spill/0047-exec_command-17.txt a.go")) == {"a.go"}
+
+
+@pytest.mark.parametrize("cmd", [
     "grep -rn 'a -> b' src 2>/dev/null", "cat x.go 2>&1 | head", "grep '=> foo' a.js", "find . -name '*.go' > /dev/null",
     "sed -n '10,20p' x.go", "sed -n 1,9p a.py > /tmp/a.txt; cat /tmp/a.txt", "cat a.py | tee /tmp/b | head", "awk '$1 > 5' t.txt", "ls -la"])
 def test_what_does_not(cmd):

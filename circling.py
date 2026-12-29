@@ -23,6 +23,14 @@ _WRITES = re.compile(
     r"|\bgit\s+(?:commit|add|apply|checkout|merge|clone)\b|\b(?:go|cargo|npm|yarn|gradle|dotnet)\s+(?:build|run|install|test)\b"
     r"|(?:^|[;&|]\s*)(?:make|cmake|ninja|pytest)\b|\bopen\([^)]*,\s*[\"'][wax]|\.write_(?:text|bytes)\(")
 _RANGE = re.compile(r"\b(\d+),\s*(\d+)p")            # sed -n '80,160p'
+# Changes to what runs, not to a file: a restart, a signal, a mode; and a copy sent to another machine.
+_ACTS = re.compile(
+    r"\b(?:kill(?!\s+-0\b)|pkill|killall|chmod|chown|reboot)\s*(?:\s\S|$)|\b(?:systemctl|service|rc-service|supervisorctl|docker|podman)\b"
+    r"[^|;&]*\s(?:start|stop|restart|reload|enable|disable|up|down|run|build)\b|\badb\s+(?:-\S+\s+\S+\s+)?(?:push|install|reboot)\b"
+    r"|\|\s*(?:ssh|adb)\s")
+# The rest of the work happens inside the quotes of these: ssh host '...', $SSH '...', adb shell "..."
+_REMOTE = re.compile(r"(?:^|[;&|(\s])(?:ssh|adb\s+(?:-s\s+\S+\s+)?shell|(?:docker|podman|kubectl)\s+exec)\s|\$\{?SSH\b")
+_SPILL = re.compile(r"\S*\.agent/spill/\S*")          # its own earlier output, put aside by the harness
 _QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
 _WRITE_TOOLS = {"write_file", "edit_file", "append_file", "delete_file"}
 _READ_TOOLS = {"read_file", "search_files", "exec_command", "file", "read_pdf", "find_symbol"}
@@ -40,7 +48,14 @@ def writes(name, args):
     if "<<" not in command:         # what it read, put aside in /tmp to read from there
         command = re.sub(r">>?\s*/tmp/\S+|\|\s*tee\s+/tmp/\S+", "", command)
     # A ">" inside quotes is a pattern, not a redirection; a script passed in quotes still counts.
-    return bool(_WRITES.search(_QUOTED.sub("''", command)) or re.search(r"\bopen\([^)]*,\s*[\"'][wax]|\.write_(?:text|bytes)\(", command))
+    bare = _QUOTED.sub("''", command)
+    if _WRITES.search(bare) or _ACTS.search(bare):
+        return True
+    if _REMOTE.search(command) and any(
+            _WRITES.search(inner) or _ACTS.search(inner)
+            for inner in (_QUOTED.sub("''", q[1:-1]) for q in _QUOTED.findall(command))):
+        return True
+    return bool(re.search(r"\bopen\([^)]*,\s*[\"'][wax]|\.write_(?:text|bytes)\(", command))
 
 
 def only_notes(name, args):
@@ -60,7 +75,7 @@ def files(name, args):
     """The names of the files a call looks at; its own notes are for reading again."""
     if name not in _READ_TOOLS:
         return set()
-    return {f for f in _FILE.findall(_said(name, args)) if not _NOT_READ.search(f) and not _NOTES.search(f)}
+    return {f for f in _FILE.findall(_SPILL.sub(" ", _said(name, args))) if not _NOT_READ.search(f) and not _NOTES.search(f)}
 
 
 def lines(name, args):
@@ -134,6 +149,8 @@ class Circling:
         """The files because of which a call is not to run, or None."""
         if self.ignored is None or self.ignored < self.patience or name not in _READ_TOOLS or writes(name, args):
             return None
+        if name == "exec_command" and _REMOTE.search(_said(name, args)):
+            return None         # a look at another machine shows how it is now, not what a file said
         again = self._again()
         named = files(name, args)
         globs = [g.rsplit("/", 1)[-1].strip("\"'") for g in re.findall(r"[^\s=]*\*[^\s]*", _said(name, args))]
