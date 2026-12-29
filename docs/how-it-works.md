@@ -107,6 +107,7 @@ live_input.py         # The always-live prompt thread and the terminal borrow
 restart_state.py      # The state behind /restart and the restart tool
 tui.py                # prompt_toolkit front end
 activity.py           # What the loop is doing right now, for the F2 status key
+message_view.py       # The F4 view: the agent's last message over the whole screen
 transcript.py         # Session record, reprinted on terminal resize
 callbacks.py, ui.py   # UI callback interface and shared components
 theme.py, spinner.py  # Colors and spinner

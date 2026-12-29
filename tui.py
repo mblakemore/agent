@@ -181,6 +181,9 @@ if _AVAILABLE:
             "bottom-toolbar.ctx":                 f"bg:{_BAR_BG_HEX} {_BAR_FG_HEX}",
             "bottom-toolbar.verbose-on":          f"bg:{_BAR_BG_HEX} {_BAR_FG_HEX}",
             "bottom-toolbar.verbose-off":         f"bg:{_BAR_BG_HEX} {_BAR_FG_HEX}",
+            "frame.border":                       f"{_VIOLET_HEX}",
+            "frame.label":                        f"{_MINT_HEX} bold",
+            "message-hint":                       f"bg:{_BAR_BG_HEX} {_BAR_FG_HEX}",
             "completion-menu.completion":         f"bg:{_VIOLET_HEX} #ffffff",
             "completion-menu.completion.current": f"bg:{_MINT_HEX} #000000 bold",
         })
@@ -230,6 +233,7 @@ if _AVAILABLE:
         on_cancel: Callable[[], None] | None = None,
         on_status: Callable[[], None] | None = None,
         on_ask: Callable[[], None] | None = None,
+        on_last: Callable[[], None] | None = None,
     ) -> KeyBindings:
         kb = KeyBindings()
 
@@ -254,6 +258,11 @@ if _AVAILABLE:
             @kb.add("f3")
             def _(event) -> None:
                 on_ask()
+
+        if on_last is not None:         # F4: what the agent last wrote, over the whole screen
+            @kb.add("f4")
+            def _(event) -> None:
+                on_last()
 
         if enable_cancel:
             # Concurrent-input mode owns the keyboard continuously, so the
@@ -322,6 +331,7 @@ if _AVAILABLE:
             self._status_text = status_text
             self._ask_status = ask_status
             self._asking = threading.Lock()
+            self.reading = False        # the F4 view is open
             self.summary_state = summary_state
             self.config = config
             self.ctx_size = ctx_size
@@ -352,6 +362,7 @@ if _AVAILABLE:
                     on_cancel=self._on_cancel_key,
                     on_status=self.show_status if status_text is not None else None,
                     on_ask=self.ask_status if ask_status is not None else None,
+                    on_last=self.show_last_message,
                 ),
                 completer=LlmboxCompleter(),
                 complete_while_typing=False,
@@ -606,6 +617,30 @@ if _AVAILABLE:
             if wait:
                 t.join(120)
 
+        def show_last_message(self) -> None:
+            """F4: the agent's last message in a view of its own until esc. Runs on the
+            prompt's event loop; the agent goes on, and what it prints comes after."""
+            import message_view
+            msgs = message_view.messages(self.history)
+            if self.reading:
+                return
+            if not msgs:
+                threading.Thread(target=self._notice, args=("no message from the agent yet",),
+                                 name="last-message-key", daemon=True).start()
+                return
+            app = self._session.app
+
+            async def _view():
+                self.reading = True
+                before = app.output.get_size().columns
+                try:
+                    await message_view.show(app, msgs, style=_build_style())
+                finally:
+                    self.reading = False
+                if app.output.get_size().columns != before and getattr(self, "_reflow_handle", 0) != 0:
+                    self._schedule_reflow(app)      # resized meanwhile: the prompt did not see it
+            app.create_background_task(_view())
+
         # -- public API ------------------------------------------------
 
         def prompt(self) -> str:
@@ -716,7 +751,9 @@ if _AVAILABLE:
                 pass
 
         def unsent(self) -> str:
-            """What is typed on the input line and not sent yet."""
+            """What is typed on the input line and not sent yet; an open F4 view counts too."""
+            if self.reading:
+                return "reading"
             try:
                 app = self._session.app
                 return app.current_buffer.text if app.is_running else ""
@@ -804,7 +841,7 @@ if _AVAILABLE:
 
             # Right-aligned hint: minimal in-bar reminder of the two
             # keys an operator most often needs.
-            right_hint = "F2 status  │  F3 ask  │  esc·esc cancel  │  /help "
+            right_hint = "F2 status  │  F3 ask  │  F4 last message  │  esc·esc cancel  │  /help "
             right = (
                 f'<style fg="{_BAR_FG_HEX}" bg="{_BAR_BG_HEX}">{right_hint}</style>'
             )
