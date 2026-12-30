@@ -6034,7 +6034,8 @@ class _Run:
                 ):
                     new_messages = self.conversation_history[self.summary_state["up_to"]:oldest_idx]
                     if new_messages:
-                        self._async_summarizer.kick(self.summary_state["text"], new_messages, oldest_idx)
+                        self._async_summarizer.kick(self.summary_state["text"], new_messages, oldest_idx,
+                                                    history=self.conversation_history)
                         self.log.info(
                             "Kicked async summary for %d messages (util=%.2f, threshold=%.2f)",
                             len(new_messages), _ctx_utilization, _summary_util_threshold,
@@ -6054,7 +6055,7 @@ class _Run:
                     # to leave at the next eviction; their summary is held until then.
                     _ahead_msgs = self.conversation_history[self.summary_state["up_to"]:_ahead_edge]
                     if _ahead_msgs and self._async_summarizer.kick(self.summary_state["text"], _ahead_msgs, _ahead_edge,
-                                                              kind="ahead"):
+                                                              kind="ahead", history=self.conversation_history):
                         self.log.info("summary.ahead kick up_to=%d edge=%d (%d messages, window ~%d tokens)",
                                  self.summary_state["up_to"], _ahead_edge, len(_ahead_msgs), _ctx_tokens_used)
                         telemetry.record_patch_event("summary_ahead", kind="fired")

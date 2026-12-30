@@ -113,6 +113,8 @@ DEFAULTS = {
         "summary_facts_chars": 3000,
         # Characters of tool results one summary request may carry; "auto" goes by the context.
         "summary_input_chars": "auto",
+        # A second, short request checks each summary against what the user typed.
+        "summary_check": True,
         "max_context_messages": 30,
         # The first prompt rides in the lead of a trimmed window: "auto" = in -a runs.
         "keep_task": "auto",

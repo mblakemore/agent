@@ -302,32 +302,39 @@ def shrink_summary(text):
     return join_said(_whole_lines(body, len(body) // 2), said) if len(body) >= SHRINK_FLOOR_CHARS else None
 
 
-# ── What the user said ────────────────────────────────────────────────
-# Kept word for word behind the summary, by code: a model that condenses drops them ("write what
-# you have, you'll never get it all in context" was in none of the summaries that followed).
+# ── What the user wants ───────────────────────────────────────────────
+# A summary drifts from the user: written from the last summary, it kept a goal they had left behind
+# and called their newest request finished while its own STATE said it was not. Keeping their
+# messages word for word beside it cured neither, and filled the lead with old remarks. So a second,
+# small request checks each new summary against the messages themselves, which stay in the stored
+# history, and only its short answer goes into the lead: what is open, what they told the agent.
+# A request leaves the list only when the check names it finished or replaced and says by what.
 
-# An order stays there after it is carried out, so the summarizer names the finished ones and they
-# go: one agent was sent back to write the first version of a program it had long deployed.
-
-_SAID_HEAD = "WHAT THE USER SAID"
-_SAID = _SAID_HEAD + " so far, word for word, newest last. STATE and NEXT above take it into account and say where " \
-        "the work stands now. An order below that is already carried out is finished: do not do it again:"
+_WANTS_HEAD = "WHAT THE USER WANTS"
+_WANTS = _WANTS_HEAD + ", checked against their own messages, newest first. This decides over GOAL and NEXT:"
+_SPLIT_RE = re.compile(r"\n(?:WHAT THE USER WANTS|WHAT THE USER SAID)\b")     # SAID: a checkpoint may be older
 # A rule is never finished; asked, a model called "never reboot it while someone uses it" done every time.
 _RULE_RE = re.compile(r"\b(?:never|always|do not|don['’]?t|avoid|from now on|whenever|every time|each time)\b", re.I)
-_DONE_RE = re.compile(r"^\W*USER DONE\b\W*(.*)$", re.M)
-_SAID_MAX, _SAID_CHARS = 5, 500
+_SAID_MAX, _SAID_CHARS = 5, 500     # the lines kept when there is no check
+_TOLD, _RULE, _TOLD_CHARS = "(they said) ", "(rule) ", 160
+_CHECK_MESSAGES = 12                # the user's messages one check reads, at least; all the new ones
+_LINE_CHARS = 300                   # one line of its answer
+_CHECK_LINE = re.compile(r"^[\W_]*(?:([WM]\d+)\b[\W_]*)?(OPEN|CLOSED|REQUEST|REMARK|TOLD|GOAL|NEXT)\b[\s*_]*[:\-–—]*[\s*_]*(.*)$")
 
 
 def split_said(text):
-    """(the summary, the user's lines) of a stored summary."""
-    body, mark, tail = (text or "").partition("\n" + _SAID_HEAD)     # any wording: a checkpoint may be older
-    if not mark:
+    """(the summary, the lines kept from the user) of a stored summary."""
+    m = _SPLIT_RE.search(text or "")
+    if not m:
         return text or "", []
-    return body.rstrip(), [line[2:] for line in tail.splitlines() if line.startswith("> ")]
+    said = [line[2:] for line in text[m.end():].splitlines() if line.startswith("> ")]
+    if m.group().endswith("SAID"):
+        said = [_RULE + line if _RULE_RE.search(line) else line for line in reversed(said)]
+    return text[:m.start()].rstrip(), said
 
 
 def join_said(body, said):
-    return f"{body}\n\n{_SAID}\n" + "\n".join(f"> {line}" for line in said) if said else body
+    return f"{body}\n\n{_WANTS}\n" + "\n".join(f"> {line}" for line in said) if said else body
 
 
 def _typed_in(messages):
@@ -340,23 +347,147 @@ def _typed_in(messages):
     return out
 
 
-def _said_after(old_summary, messages):
-    said = split_said(old_summary)[1] + _typed_in(messages)
-    return [line for i, line in enumerate(said) if line not in said[i + 1:]][-_SAID_MAX:]
+def _once(lines):
+    return [line for i, line in enumerate(lines) if line not in lines[:i]]
 
 
-def _take_done(summary):
-    """(the summary without its "USER DONE: 1, 3" line, the numbers on it)."""
-    found = _DONE_RE.findall(summary)
-    return _DONE_RE.sub("", summary).rstrip() if found else summary, {int(n) for n in re.findall(r"\d+", " ".join(found))}
+def _wants(said):
+    return [line for line in said if not line.startswith((_TOLD, _RULE))]
 
 
-def with_said(summary, done, old_summary, messages):
-    """The new summary with the user's lines, less the ones marked finished. A line said since the
-    last summary always stays, as its work has hardly begun, and so does a rule, whatever the model says."""
+def _rules(said, new):
+    """The standing rules: the ones there were and the sentences of the new messages that are one."""
+    found = [part.strip() for line in reversed(new) for part in re.split(r"(?<=[.!?;])\s+", line) if _RULE_RE.search(part)]
+    return _once([_RULE + part[:_LINE_CHARS] for part in found] + [line for line in said if line.startswith(_RULE)])[:_SAID_MAX]
+
+
+def _unchecked(said, messages):
+    """The lines when no check ran: the new messages and the requests there were, and the rules."""
     new = _typed_in(messages)
-    said = [line for i, line in enumerate(_said_after(old_summary, messages), 1) if i not in done or line in new or _RULE_RE.search(line)]
-    return join_said(split_said(summary)[0], said)
+    return _once(list(reversed(new)) + _wants(said))[:_SAID_MAX] + _rules(said, new)
+
+
+def _section(body, name):
+    """(start, end) of the section ``name`` among the lines of a summary, or None."""
+    lines = body.splitlines()
+    at = [(i, m.group(1)) for i, m in ((i, _SECTION_RE.match(line)) for i, line in enumerate(lines)) if m]
+    for n, (i, found) in enumerate(at):
+        if found == name:
+            return i, at[n + 1][0] if n + 1 < len(at) else len(lines)
+    return None
+
+
+def _put(body, name, text):
+    """``body`` with ``text`` as its one-line GOAL or NEXT."""
+    where = _section(body, name)
+    if not where or not text:
+        return body
+    lines = body.splitlines()
+    return "\n".join(lines[:where[0]] + [f"**{name}:** {text}", ""] + lines[where[1]:])
+
+
+def _checked_lines(messages, earlier):
+    """(the user's new messages, the ones before them) that one check reads."""
+    new = _typed_in(messages)
+    left = max(0, _CHECK_MESSAGES - len(new))
+    return new, (_typed_in(earlier)[-left:] if left else [])
+
+
+def check_prompt(summary, wants, new, old):
+    listed = "\n".join(f"W{i}: {line}" for i, line in enumerate(wants, 1)) or "(nothing yet)"
+    return (
+        "An AI agent works for a user. Its history was just summarized, and summaries drift: they keep an old goal "
+        "after the user moved on, or call something finished that is not. Check this one against the user's own words.\n\n"
+        f"THE NEW SUMMARY:\n{summary}\n\n"
+        f"REQUESTS OPEN BEFORE IT, newest first:\n{listed}\n\n"
+        "THE USER'S MESSAGES, word for word, oldest first:\n"
+        + "\n".join([f"- (earlier) {line}" for line in old] + [f"M{i} (NEW): {line}" for i, line in enumerate(new, 1)])
+        + "\n\nAnswer with these lines only, no others.\n"
+        "First one line for every W, in order, one of:\n"
+        "W1 OPEN: <what is still missing>\n"
+        "W1 CLOSED: <the result in the summary that shows it is carried out, or the message that replaced or withdrew it>\n"
+        + ("Then one line for every M, in order, one of:\n"
+           "M1 REQUEST: <the new piece of work it asks for: starts with a verb, short, with every part of it>\n"
+           "M1 REMARK: <what else it is: a report of what they see, a question about the state, \"keep going\", \"try "
+           "again\", help with work already listed>\n" if new else "")
+        + "Then:\n"
+        "TOLD: <the user's exact words, copied, where they reported or decided something the next steps must respect; at "
+        "most 2 such lines, short, none if there is nothing>\n"
+        "GOAL: <the newest request that is open, from an M, else the first open W>\n"
+        "SERVES: <yes or no: is the summary's NEXT a step of exactly that request, or of older work?>\n"
+        "NEXT: <if yes, the summary's NEXT in one line; if no, the first step still missing for that GOAL, from what "
+        "the summary knows about it>\n\n"
+        "Rules: a request is CLOSED when STATE or DONE has its result, also if other work goes on; tried, failing or "
+        "\"still not\" is OPEN. The summary may have gone on with something older than the newest request: GOAL and NEXT do "
+        "not. With no open request keep the summary's GOAL and NEXT. A result only the user can see counts as known only "
+        "if they said so. Never repeat a password or a key.")
+
+
+def _plain(text):
+    return " ".join(re.findall(r"\w+", text.lower()))
+
+
+def read_check(answer, summary, said, new, old):
+    """(summary, lines) after the check's answer, or None when it cannot be used. A request keeps
+    its wording (reworded at every summary it ended as "still open, same failure") and leaves only
+    when it is named closed; a rule never does; what the user "told" has to be in their messages."""
+    wants = _wants(said)
+    fresh, told, closed, head = [], [], set(), {}
+    heard = [_plain(line) for line in new + old]
+    for line in answer.splitlines():
+        m = _CHECK_LINE.match(line)
+        if not m:
+            continue
+        ref, kind, text = m.group(1) or "", m.group(2), " ".join(m.group(3).split()).strip("*\"“”<> ")
+        if not text or re.match(r"\(?(?:none|nothing|n/a)\b", text, re.I):
+            continue
+        if len(text) > _LINE_CHARS:
+            text = text[:_LINE_CHARS].rsplit(" ", 1)[0] + "…"
+        if kind == "REQUEST" and new:
+            fresh.insert(0, text)
+        elif kind == "CLOSED" and ref.startswith("W"):
+            closed.add(int(ref[1:]))
+        elif kind == "TOLD" and 3 < len(_plain(text)) <= _TOLD_CHARS and any(_plain(text) in line for line in heard):
+            told.append(text)
+        elif kind in ("GOAL", "NEXT"):
+            head[kind] = text
+    if "GOAL" not in head or "NEXT" not in head:
+        return None
+    lines = _once(fresh + [line for n, line in enumerate(wants, 1) if n not in closed])[:_SAID_MAX]
+    rules = _rules(said, new)
+    known = [_plain(line) for line in lines + rules]
+    told = [_TOLD + t for t in _once(told) if not any(_plain(t) in line for line in known)][:2]
+    # The newest open request is the goal, by code: a model that listed it still wrote the old goal.
+    summary = _put(_put(summary, "GOAL", lines[0] if lines else head["GOAL"]), "NEXT", head["NEXT"])
+    return summary, lines + rules + told
+
+
+def align(summary, old_summary, messages, earlier, log):
+    """The finished summary: ``summary`` checked against what the user typed, with what they want
+    behind it. ``earlier`` is the history before ``messages``. A failed check drops nothing."""
+    body, said = split_said(summary)[0], split_said(old_summary)[1]
+    if not said and not _typed_in(messages):
+        return body
+    if summary == old_summary:
+        return join_said(body, _unchecked(said, messages))      # there was no new summary to check
+    if (DEPS["config"]().get("context") or {}).get("summary_check", True):
+        t0 = time.monotonic()
+        try:
+            backend = DEPS["summary_backend"]()
+            extra = {"gen_params": {"max_tokens": 1000}} if getattr(backend, "kind", None) == "llamacpp" else {}
+            new, old = _checked_lines(messages, earlier)
+            answer = summary_request(check_prompt(body, _wants(said), new, old), extra=extra)
+            found = read_check(answer, body, said, new, old)
+            if found:
+                if log:
+                    log.info("summary.check %.1fs: %d open before, now: %s", time.monotonic() - t0, len(said), " | ".join(found[1]))
+                return join_said(*found)
+            why = "no usable answer"
+        except Exception as e:  # noqa: BLE001
+            why = e
+        if log:
+            log.warning("summary.check failed (%s): the user's lines are kept as they were", why)
+    return join_said(body, _unchecked(said, messages))
 
 
 def _phase(name, **info):
@@ -442,8 +573,8 @@ def build_summary_prompt(old_summary, new_messages):
     # characters, so 85 of 118 summaries on one run needed a second (condense) call and 49 of
     # those were still cut, losing the NEXT section at the end.
     _budget = max(400, int(summary_limit() * 0.8))
-    _said = _said_after(old_summary, new_messages)
-    old_summary, _ = split_said(old_summary)
+    old_summary, _said = split_said(old_summary)
+    _new = _typed_in(new_messages)
     structure_instruction = (
         f"Write a CONCISE summary of at most {_budget} characters with these sections:\n"
         "GOAL: One line — the objective.\n"
@@ -491,15 +622,12 @@ def build_summary_prompt(old_summary, new_messages):
             "\n\nGROUND TRUTH (include verbatim in your summary under STATE):\n"
             + "\n".join(f"- {f}" for f in cicd_facts)
         )
-    if _said:
-        _new = _typed_in(new_messages)
+    if _said or _new:
         structure_instruction += (
-            "\n\nThe user's messages, oldest first (they are kept beside the summary, do not repeat them):\n"
-            + "\n".join(f"{i}. ({'NEW' if line in _new else 'earlier'}) {line}" for i, line in enumerate(_said, 1))
-            + "\nA NEW message decides NEXT if it asks for something. An earlier one was acted on already: never make "
-            "NEXT an order whose work STATE, DONE or the transcript shows as carried out. End with one line "
-            "\"USER DONE: \" and the numbers of the messages that are finished, answered or overtaken by later work "
-            "or a later message (\"USER DONE: none\" if there are none). Rules that go on applying are not finished.")
+            "\n\nWhat the user wants (kept beside the summary, do not repeat it):\n"
+            + "\n".join([f"- (NEW) {line}" for line in _new] + [f"- (earlier) {line}" for line in _said])
+            + "\nWhen a NEW message asks for something else, GOAL and NEXT are that. An earlier one was acted on already: "
+            "never make NEXT an order whose work STATE, DONE or the transcript shows as carried out.")
     # A skill loaded among these messages leaves the window with them: the summary
     # says it was loaded, so the model knows it once had those instructions.
     _skill_names = _skills.skills_in(new_messages)
@@ -764,14 +892,16 @@ class AsyncSummarizer:
         self._pending_kind = ""
         self._running = False
 
-    def kick(self, old_summary_text, messages_snapshot, up_to_idx, kind="threshold"):
-        """Start background summarization if not already running. True when started."""
+    def kick(self, old_summary_text, messages_snapshot, up_to_idx, kind="threshold", history=()):
+        """Start background summarization if not already running. True when started. ``history``
+        holds the messages before the snapshot too, for what the user typed earlier."""
         with self._lock:
             if self._running:
                 return False
             self._running = True
 
         msgs = deepcopy(messages_snapshot)
+        earlier = [{"_typed": m["_typed"]} for m in history[:max(0, up_to_idx - len(msgs))] if m.get("_typed")]
         turn = DEPS["turn_id"]() if kind != "idle" else ""
 
         def _worker():
@@ -793,9 +923,8 @@ class AsyncSummarizer:
                         model=self._config["llm"]["model"],
                     )
                 self._log.info("ASYNC SUMMARY: %s", result)
-                result, done = _take_done(result)
                 result = condense_summary(result, self._log, quiet=True)   # here, never on the main thread
-                result = with_said(result, done, old_summary_text, msgs)
+                result = align(result, old_summary_text, msgs, earlier, self._log)
                 step_trace.text("summary", result)
                 with self._lock:
                     self._pending_result = result
@@ -899,9 +1028,9 @@ def maybe_resummarize(conversation_history, summary_state, oldest_idx, log, forc
     try:
         with spinner.busy("summarizing"):
             summary = generate_summary(summary_state["text"], new_messages, log)
-            summary, done = _take_done(summary)
             summary = condense_summary(summary, log, hooks=False)
-        summary_state["text"] = with_said(summary, done, summary_state["text"], new_messages)
+            summary_state["text"] = align(summary, summary_state["text"], new_messages,
+                                          conversation_history[:summary_state["up_to"]], log)
         step_trace.text("summary", summary_state["text"])
         ok = True
     finally:
@@ -961,7 +1090,7 @@ def fold_summary_at_head_move(conversation_history, summary_state, oldest_idx, l
     if running:
         log.info("summary.nowait %s: %d messages left the window unsummarized; a summary is still "
                  "running after the %gs wait, the next harvest catches up", why, len(left), wait_s)
-    elif left and summarizer.kick(summary_state["text"], left, oldest_idx, kind="late"):
+    elif left and summarizer.kick(summary_state["text"], left, oldest_idx, kind="late", history=conversation_history):
         log.info("summary.nowait %s: %d messages left the window unsummarized; the worker catches up "
                  "(wait_s=%g)", why, len(left), wait_s)
     DEPS["emit"]("on_notice", "info", "[summary: going on without one]")
@@ -1007,7 +1136,7 @@ def summary_idle_loop(stop, run, log, now=time.time):
         if edge is None:
             return "no-collapse"
         msgs = run["history"][state["up_to"]:edge]
-        if not msgs or not summarizer.kick(state["text"], msgs, edge, kind="idle"):
+        if not msgs or not summarizer.kick(state["text"], msgs, edge, kind="idle", history=run["history"]):
             return "nothing"
         log.info("summary.idle kick after %ds idle: up_to=%d edge=%d (%d messages), for the collapse due past %ds",
                  int(gap), state["up_to"], edge, len(msgs), int(alive_s))

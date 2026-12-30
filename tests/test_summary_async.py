@@ -172,7 +172,7 @@ class FakeSummarizer:
         if self._arrives:
             self._ready, self._arrives, self.is_running = self._arrives, None, False
 
-    def kick(self, old, msgs, up_to, kind="threshold"):
+    def kick(self, old, msgs, up_to, kind="threshold", history=()):
         if self.is_running:
             return False
         self.kicks.append((len(msgs), up_to, kind))
