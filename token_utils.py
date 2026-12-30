@@ -8,6 +8,7 @@ tokenizer is wrong for the rest. Set AGENT_TOKENIZER to a Hugging Face repo id
 
 import logging
 import os
+import re
 
 # Suppress noisy warnings from transformers/huggingface
 os.environ.setdefault("TRANSFORMERS_NO_ADVISORY_WARNINGS", "1")
@@ -38,6 +39,7 @@ if not _EXACT_TOKENIZER_AVAILABLE:
 
 # Conservative chars-per-token that errs on overestimating (safer than underestimating)
 _CHARS_PER_TOKEN_FALLBACK = 3.0
+_DENSE_RE = re.compile(r"[0-9\\\u3040-\u9fff\uac00-\ud7af]")
 
 
 def count_tokens(text: str) -> int:
@@ -45,7 +47,10 @@ def count_tokens(text: str) -> int:
     if _EXACT_TOKENIZER_AVAILABLE and text:
         return len(_tokenizer.encode(text))
     elif text:
-        return max(1, int(len(text) / _CHARS_PER_TOKEN_FALLBACK))
+        # Digits, backslashes and CJK are about a token each. At three characters a token an strace
+        # of 18,449 characters counted as 6,149 tokens and was 17,329: the request did not fit.
+        dense = len(_DENSE_RE.findall(text))
+        return max(1, int((len(text) - dense) / _CHARS_PER_TOKEN_FALLBACK) + dense)
     else:
         return 0
 

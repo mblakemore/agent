@@ -146,6 +146,16 @@ def _looks_like_context_overflow(body: str) -> bool:
     return any(m in b for m in _OVERFLOW_MARKERS)
 
 
+def _refuse_overflow(response) -> None:
+    """Raise ContextOverflowError for a 400 or 413 whose body names an overflow. Newer llama.cpp
+    answers 400 (exceed_context_size_error) where it used to answer 500; read as a plain bad
+    request it ended the turn, and every "continue" sent the same request again."""
+    if response.status_code in (400, 413):
+        body = _response_body_head(response)
+        if _looks_like_context_overflow(body):
+            raise ContextOverflowError(f"HTTP {response.status_code} names a context overflow: {body[:160]!r}")
+
+
 def _is_conn_refused(e) -> bool:
     """True for 'server not listening' — a dead port, distinct from a slow
     5xx/timeout that might recover. Retrying a refused connection through the
@@ -751,6 +761,7 @@ class LlamacppBackend:
                         timeout=timeout,
                         **extra_kwargs,
                     )
+                    _refuse_overflow(response)
                     if response.status_code >= 500:
                         if response.status_code == 500:
                             # F3 transport (plan/headless-hardening.md): a 500 is an OVERFLOW
@@ -870,6 +881,7 @@ class LlamacppBackend:
                         timeout=timeout,
                         **extra_kwargs,
                     )
+                    _refuse_overflow(response)
                     if response.status_code >= 500:
                         if response.status_code == 500:
                             # F3 transport (plan/headless-hardening.md): a 500 is an OVERFLOW

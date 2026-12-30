@@ -156,6 +156,21 @@ class TestTransport500:
         b._auth_headers = lambda: {}
         return b
 
+    @pytest.mark.parametrize("status", [400, 413])
+    @pytest.mark.parametrize("stream", [True, False])
+    def test_an_overflow_is_one_under_any_status(self, monkeypatch, status, stream):
+        b = self._backend()
+        b.stream_enabled = stream
+        r = MagicMock(status_code=status, text='{"error":{"code":400,"message":"request (33594 tokens) exceeds the '
+                      'available context size (32768 tokens)","type":"exceed_context_size_error"}}')
+        monkeypatch.setattr(_lb.requests, "post", lambda *a, **k: r)
+        with pytest.raises(_lb.ContextOverflowError):
+            b.stream_chat(logging.getLogger("t"), json={"messages": []}, stream=stream)
+
+    def test_another_400_is_not_an_overflow(self):
+        _lb._refuse_overflow(MagicMock(status_code=400, text="unknown field"))
+        _lb._refuse_overflow(MagicMock(status_code=200, text="n_ctx"))
+
     def test_bodied_overflow_500_raises_at_once(self, monkeypatch):
         calls = []
 

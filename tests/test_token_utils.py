@@ -140,3 +140,11 @@ def test_no_tokenizer_is_loaded_unless_named():
         load.assert_not_called()
         assert not token_utils._EXACT_TOKENIZER_AVAILABLE
     importlib.reload(token_utils)
+
+
+@pytest.mark.parametrize("text, real", [        # counted by a Qwen tokenizer
+    ("\\0\\0\\1\\177ELF\\0\\3\\0" * 600, 10800), ("123456 " * 1200, 8400), ("系统错误请重试" * 600, 2400)])
+def test_dense_text_is_not_counted_as_prose(monkeypatch, text, real):
+    monkeypatch.setattr(token_utils, "_EXACT_TOKENIZER_AVAILABLE", False)
+    assert token_utils.count_tokens(text) >= 0.85 * real
+    assert token_utils.count_tokens("a plain line of words\n" * 90) == 660
